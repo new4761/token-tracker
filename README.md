@@ -6,6 +6,12 @@ See how much context your coding agents use and where it goes. Agent Token Track
 - Open a Codex run to see its span trace and which tool calls and file reads contributed to repeated input.
 - Inspect Codex and Muse runs from the terminal with the included reporting script.
 
+## Dashboard preview
+
+![Agent Token Tracker dashboard with token totals, filters, and grouped example runs for Codex, Claude Code, and Muse](docs/screenshots/token-tracker-example.png)
+
+The screenshot shows synthetic session logs.
+
 ## Install and run
 
 You need Python 3.9 or later and a modern browser for the dashboard. The tracker uses Python's standard library and runs from a terminal. Orca is optional. The source checkout is the installation.
@@ -20,7 +26,17 @@ You need Python 3.9 or later and a modern browser for the dashboard. The tracker
 
 The dashboard opens at `http://127.0.0.1:8765/`. The first scan can take a minute or longer for large log directories. Press **Ctrl+C** in the terminal to stop the server. It also stops after two hours without a request.
 
-To start without opening a browser, use `--no-open`. If another app uses port 8765, use `--port 8766` and open `http://127.0.0.1:8766/`. Use `--days N` to set the initial scan window. In Orca, you can save `python3 -B "/path/to/token-tracker/scripts/agent-sessions.py"` as a run command.
+To start without opening a browser, use `--no-open`. If another app uses port 8765, use `--port 8766` and open `http://127.0.0.1:8766/`. Use `--days N` to set the initial scan window.
+
+## Optional Orca launcher
+
+In Orca, open the run-command dropdown next to the terminal and choose **+ Command**. Name it **Token Tracker** and enter the command below with the absolute path to your checkout.
+
+```sh
+python3 -B "/path/to/token-tracker/scripts/agent-sessions.py"
+```
+
+The Run Command opens the same local dashboard you can launch from any terminal.
 
 ## Ask an AI to install it
 
