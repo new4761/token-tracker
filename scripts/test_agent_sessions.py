@@ -53,10 +53,13 @@ class AgentSessionsTests(unittest.TestCase):
         c = app.codex_summary(str(self.codex))
         self.assertEqual((c["title"], c["project"], c["requests"], c["ctx_max"], c["over200"]),
                          ("Fix the login page", "pos", 2, 250000, round(250000 / 251000, 3)))
+        self.assertEqual(c["output"], 20)  # older records only have per-request output
         m = app.muse_summary(str(self.muse))
         self.assertEqual((m["id"], m["project"], m["input"], m["requests"]), ("sess-9", "feedback", 1200, 2))
+        self.assertEqual(m["output"], 6)
         cl = app.claude_summary(str(self.claude))
         self.assertEqual((cl["title"], cl["requests"], cl["input"], cl["cached"]), ("Token review", 2, 300, 280))
+        self.assertEqual(cl["output"], 10)
         sub = app.claude_summary(str(Path(app.CLAUDE) / "proj/s1/subagents/agent-abc.jsonl"))
         self.assertEqual((sub["parent"], sub["nick"]), ("s1", "abc"))
 
@@ -94,10 +97,16 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertTrue(all(run[4] <= s[4] and s[5] <= run[5] for s in tr["spans"]))
 
     def test_scan_cache_and_http(self):
+        st = self.codex.stat()
+        Path(app.CACHE).write_text(json.dumps({
+            str(self.codex): {"key": f"{st.st_mtime}:{st.st_size}", "s": {"output": 0}}
+        }))
         scanner = app.Scanner()
         scanner.scan(3650)
-        agents = sorted(r["agent"] for r in scanner.sessions(3650))
+        rows = scanner.sessions(3650)
+        agents = sorted(r["agent"] for r in rows)
         self.assertEqual(agents, ["claude", "claude", "codex", "muse"])
+        self.assertEqual(next(r["output"] for r in rows if r["agent"] == "codex"), 20)
         self.assertTrue(Path(app.CACHE).exists())
         app.Handler.scanner = scanner
         srv = app.Server(("127.0.0.1", 0), app.Handler)
@@ -113,15 +122,31 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertEqual(len(get("/api/sessions?days=3650")["sessions"]), 4)
         tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.codex)))
         self.assertEqual([a["name"] for a in tl["agents"]], ["lead"])
+        self.assertEqual((tl["total"], tl["output"]), (251000, 20))
         self.assertTrue(any("200K" in f for f in tl["flags"]))
         tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.claude)))
         self.assertEqual(len(tl["agents"][0]["points"]), 2)
+        self.assertEqual((tl["total"], tl["output"]), (300, 10))
+        tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.muse)))
+        self.assertEqual((tl["total"], tl["output"]), (1200, 6))
         with self.assertRaises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(base + "/api/timeline?path=" + urllib.parse.quote(str(self.outside)), timeout=10)
         self.assertEqual(err.exception.code, 400)
         err.exception.close()
         with urllib.request.urlopen(base + "/", timeout=10) as page:
             self.assertIn(b"Agent sessions", page.read())
+
+        before = scanner.progress.copy()
+        with urllib.request.urlopen(base + "/example", timeout=10) as page:
+            self.assertIn(b"Trace example", page.read())
+        sample = get("/api/example")
+        self.assertEqual(scanner.progress, before)
+        self.assertEqual({s["id"] for s in sample["sessions"]}, {"example-lead", "example-worker"})
+        self.assertTrue(all("path" not in s for s in sample["sessions"]))
+        self.assertEqual((sample["timeline"]["total"], sample["timeline"]["output"]), (65000, 2220))
+        trace = sample["trace"]
+        model_spans = [s for s in trace["spans"] if trace["kinds"][s[3]] == "model"]
+        self.assertEqual((sum(s[10] for s in model_spans), sum(s[11] for s in model_spans)), (65000, 2220))
 
 
 if __name__ == "__main__":

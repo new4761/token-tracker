@@ -7,6 +7,7 @@ tokens; the server listens on 127.0.0.1 only and stops after 2 idle hours.
 Usage
   agent-sessions.py                 start (or reuse) the server and open the page
   agent-sessions.py --no-open       start without opening a browser
+  agent-sessions.py --example       open a trace from bundled sample logs
   agent-sessions.py --port 8765 --days 30
 """
 import argparse
@@ -33,6 +34,7 @@ _spec.loader.exec_module(ct)
 CLAUDE = os.path.expanduser(os.environ.get("CLAUDE_PROJECTS", "~/.claude/projects"))
 CACHE = os.path.expanduser(os.environ.get("AGENT_SESSIONS_CACHE", "~/.agents/token-usage/sessions-cache.json"))
 PAGE = os.path.join(HERE, "agent-sessions.html")
+EXAMPLE_LOGS = ("example-lead.jsonl.example", "example-worker.jsonl.example")
 IDLE_SECONDS = 2 * 3600
 NON_TOOL = ("startup prefix", "restart after compaction", "model output", "unattributed")
 BIG = ct.BIG_CONTEXT
@@ -61,13 +63,21 @@ def stats(reqs):
 # ---- per-agent parsers: summary + timeline points -------------------------------------------
 
 def codex_summary(path):
-    s = ct.parse(path)
+    return codex_session_summary(ct.parse(path))
+
+
+def request_output(session):
+    return sum(sp["out"] for sp in session["spans"] if sp["kind"] == "model")
+
+
+def codex_session_summary(s):
     t = s["totals"] or {}
     inp = t.get("input_tokens") or sum(s["reqs"])
+    out = t.get("output_tokens")
     return dict(stats(s["reqs"]), agent="codex", id=s["id"], parent=s["parent"], nick=s["nick"],
                 project=s["cwd"], model=s["model"], title=s["title"] or (f"subagent {s['nick']}" if s["nick"] else ""),
                 start=(ct.to_us(s["start"]) or 0) // 1000, input=inp,
-                cached=t.get("cached_input_tokens", 0), output=t.get("output_tokens", 0),
+                cached=t.get("cached_input_tokens", 0), output=request_output(s) if out is None else out,
                 compactions=len(s["compactions"]), followups=s["followups"])
 
 
@@ -197,6 +207,9 @@ class Scanner:
         for agent, f in files:
             st = os.stat(f)
             key = f"{st.st_mtime}:{st.st_size}"
+            if agent == "codex":
+                # Refresh summaries made before per-request output was used as a fallback.
+                key = f"output-v2:{key}"
             if self.cache.get(f, {}).get("key") != key:
                 try:
                     summ = SUMMARIZERS[agent](f)
@@ -258,7 +271,7 @@ def codex_trace(sess):
     turn hangs under the lead's spawn_agent / followup_task / send_message call that
     targeted it (latest one at or before the turn start), else under the lead turn
     running at that time. Span row: [id, parent, agent, kind, start_ms, end_ms,
-    category, name, tokens_added, tokens_resent, context_tokens, output_tokens].
+    category, name, tokens_added, tokens_resent, input_tokens, output_tokens].
     """
     spans, cats, cat_ix = [], [], {}
 
@@ -336,12 +349,14 @@ def timeline(path):
         agents = [{"name": k, "model": "muse", "points": v, "spans": [], "compactions": comps if k == "main_root" else []}
                   for k, v in rows.items()]
         return {"agents": agents, "cats": [], "categories": [], "top": [], "files": [],
-                "flags": simple_flags([("main", [p[1] for p in pts], len(comps))]), "total": sum(p[1] for p in pts)}
+                "flags": simple_flags([("main", [p[1] for p in pts], len(comps))]),
+                "total": sum(p[1] for p in pts), "output": out}
     pts, comps, title, cwd, model, sid = claude_parse(path)
     return {"agents": [{"name": title or "session", "model": model, "points": [[p[0], p[1]] for p in pts],
                         "spans": [], "compactions": comps}],
             "cats": [], "categories": [], "top": [], "files": [],
-            "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]), "total": sum(p[1] for p in pts)}
+            "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]),
+            "total": sum(p[1] for p in pts), "output": sum(p[3] for p in pts)}
 
 
 def simple_flags(rows):
@@ -376,7 +391,7 @@ def codex_timeline(sess):
         agents.append({"name": who, "model": s["model"], "points": pts, "spans": spans, "compactions": comps,
                        "followups": s["followups"]})
         items += [dict(it, who=who) for it in s["items"]]
-    total = sum(sum(s["reqs"]) for s in sess) or 1
+    total = sum(sum(s["reqs"]) for s in sess)
     bycat = collections.defaultdict(lambda: [0, 0, 0])
     reads = collections.defaultdict(lambda: [0, 0])
     for i in items:
@@ -388,7 +403,7 @@ def codex_timeline(sess):
         for f in uniq:
             reads[f][0] += 1
             reads[f][1] += i["carry"] // len(uniq)
-    categories = [{"cat": k, "items": v[0], "added": v[1], "resent": v[2], "share": round(v[2] / total, 4)}
+    categories = [{"cat": k, "items": v[0], "added": v[1], "resent": v[2], "share": round(v[2] / max(total, 1), 4)}
                   for k, v in sorted(bycat.items(), key=lambda kv: -kv[1][2])]
     top = [{"who": i["who"], "cat": i["cat"], "label": i["label"][:120], "tok": i["tok"],
             "times": i["end"] - i["start"], "carry": i["carry"]}
@@ -401,7 +416,13 @@ def codex_timeline(sess):
         flags.append(f"{len(reread)} files read 4+ times, e.g. " +
                      ", ".join(f"{os.path.basename(f)} x{n}" for f, n in reread[:5]))
     return {"agents": agents, "cats": cats, "categories": categories, "top": top, "files": files,
-            "flags": flags, "total": total, "sessions": sess}
+            "flags": flags, "total": total, "output": sum(request_output(s) for s in sess)}
+
+
+def example_run():
+    sessions = [ct.parse(os.path.join(HERE, "examples", name)) for name in EXAMPLE_LOGS]
+    summaries = [dict(codex_session_summary(s), updated=s["last_ts"] // 1000) for s in sessions]
+    return {"sessions": summaries, "timeline": codex_timeline(sessions), "trace": codex_trace(sessions)}
 
 
 # ---- HTTP -----------------------------------------------------------------------------------
@@ -434,11 +455,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
         days = float(q.get("days") or 30)
-        if url.path == "/":
+        if url.path in ("/", "/example"):
             with open(PAGE, "rb") as fh:
                 return self.send(200, fh.read(), "text/html; charset=utf-8")
         if url.path == "/api/ping":
             return self.send(200, {"app": "agent-sessions"})
+        if url.path == "/api/example":
+            return self.send(200, example_run())
         if url.path == "/api/sessions":
             if q.get("refresh") or not self.scanner.progress["total"]:
                 threading.Thread(target=self.scanner.scan, args=(days,), daemon=True).start()
@@ -464,7 +487,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 tl = timeline(os.path.realpath(path))
             except Exception as exc:
                 return self.send(500, {"error": str(exc)[:300]})
-            tl.pop("sessions", None)
             return self.send(200, tl)
         return self.send(404, {"error": "not found"})
 
@@ -487,15 +509,17 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENT_SESSIONS_PORT", 8765)))
     ap.add_argument("--days", type=float, default=30, help="initial scan window (the page can change it)")
     ap.add_argument("--no-open", action="store_true")
+    ap.add_argument("--example", action="store_true", help="open the bundled synthetic trace")
     a = ap.parse_args(argv)
-    url = f"http://127.0.0.1:{a.port}/"
+    url = f"http://127.0.0.1:{a.port}/{'example' if a.example else ''}"
     if already_running(a.port):
         print(f"agent-sessions already running: {url}")
         if not a.no_open:
             webbrowser.open(url)
         return 0
     Handler.scanner = Scanner()
-    threading.Thread(target=Handler.scanner.scan, args=(a.days,), daemon=True).start()
+    if not a.example:
+        threading.Thread(target=Handler.scanner.scan, args=(a.days,), daemon=True).start()
     srv = Server(("127.0.0.1", a.port), Handler)
     print(f"agent-sessions: {url}  (Ctrl-C to stop; stops itself after 2 idle hours)")
     if not a.no_open:

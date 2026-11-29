@@ -2,15 +2,21 @@
 
 See how much context your coding agents use and where it goes. Agent Token Tracker reads the session logs that Codex, Muse, and Claude Code already write and displays them in a local browser dashboard.
 
-- Sort runs by token usage or last update. Review context size, cache use, compactions, and related subagent sessions.
+- Sort runs by input tokens, output tokens, or last update. Review context size, cache use, compactions, and related subagent sessions.
 - Open a Codex run to see its span trace and which tool calls and file reads contributed to repeated input.
 - Inspect Codex and Muse runs from the terminal with the included reporting script.
 
 ## Dashboard preview
 
-![Agent Token Tracker dashboard with token totals, filters, and grouped example runs for Codex, Claude Code, and Muse](docs/screenshots/token-tracker-example.png)
+![Agent Token Tracker dashboard with separate input and output totals and grouped example runs](docs/screenshots/token-tracker-example.png)
 
 The screenshot shows synthetic session logs.
+
+## Interactive trace example
+
+From the dashboard, select **Trace example**, or launch it directly with `python3 -B scripts/agent-sessions.py --example`. The example opens at `/example` and uses bundled synthetic logs. Follow the lead and its subagent in the flame graph, or open **Span list** to compare input and output tokens for each model request.
+
+![Trace example flame graph showing the lead and subagent, with separate run input and output totals](docs/screenshots/token-tracker-trace.png)
 
 ## Install and run
 
