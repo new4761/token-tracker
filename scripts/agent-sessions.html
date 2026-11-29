@@ -24,8 +24,8 @@
 <main id="main" class="wrap" tabindex="-1">
   <section id="listView" aria-label="Session overview">
     <header class="page-head">
-      <div><div class="eyebrow">Local / usage explorer</div><h1>Agent sessions</h1><p class="muted">Find the runs worth a closer look.</p></div>
-      <div class="head-controls"><label class="field">Period<select id="period"><option value="1">Last 24 hours</option><option value="3">Last 3 days</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label><button id="refresh">Rescan logs</button><a class="button" href="/example">Trace example</a></div>
+      <div><div id="listEyebrow" class="eyebrow">Local / usage explorer</div><h1>Agent sessions</h1><p id="listIntro" class="muted">Find the runs worth a closer look.</p></div>
+      <div class="head-controls"><label id="periodField" class="field">Period<select id="period"><option value="1">Last 24 hours</option><option value="3">Last 3 days</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label><button id="refresh">Rescan logs</button><a id="traceExampleLink" class="button" href="/example?from=local">Trace example</a></div>
     </header>
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <div id="summary" class="summary" aria-label="Period summary"></div>
@@ -39,11 +39,11 @@
     </div>
     <div class="list-meta"><h2 id="listTitle" tabindex="-1">Runs</h2><p id="listCount"></p></div>
     <div class="list-shell"><div class="list-header" aria-hidden="true"><i></i><span style="text-align:left">Run / session</span><span>Input tokens</span><span>Output tokens</span><span>Peak context</span><span>Updated</span></div><ul id="sessionList" class="session-list"></ul></div>
-    <details class="help"><summary>How to read these numbers</summary><p>Input counts the conversation sent with each request, including any cached input. Output counts tokens the model generates, including reasoning when the logs report it.</p><p>Above 200K is the input-weighted share from requests whose context exceeded 200,000 tokens. A share above 25% is a waste signal. Two or more compactions in a session suggest handing off to a fresh agent.</p><p>Overview and top runs follow the period and agent filter. Search only narrows the list. Grouped totals include each matching session once. Peak context is the largest single-request context; session p90 is shown in detail.</p><p>The server controls which sessions and token totals belong to the period. A timeline can include the full log beyond that selection.</p></details>
-    <p class="footnote">Logs stay on this Mac. The page talks only to its local server and makes no external requests.</p>
+    <details class="help"><summary>How to read these numbers</summary><p>Input counts the conversation sent with each request, including any cached input. Output counts tokens the model generates, including reasoning when the logs report it.</p><p>Above 200K is the input-weighted share from requests whose context exceeded 200,000 tokens. A share above 25% is a waste signal. Two or more compactions in a session suggest handing off to a fresh agent.</p><p>Search only narrows the list. Grouped totals include each matching session once. Peak context is the largest single-request context. Session p90 is shown in detail.</p><p id="periodHelp">Overview and top runs follow the period and agent filter. The server controls which sessions and token totals belong to the period. A timeline can include the full log beyond that selection.</p></details>
+    <p id="listFootnote" class="footnote">Logs stay on this Mac. The page talks only to its local server and makes no external requests.</p>
   </section>
   <section id="detailView" aria-label="Run detail" hidden>
-    <div class="detail-nav"><button id="back">← All sessions</button><a id="exampleBack" class="button" href="/" hidden>← All sessions</a><span class="muted">Esc to return</span></div>
+    <div class="detail-nav"><button id="back">← All sessions</button><a id="exampleBack" class="button" href="/example/dashboard" hidden>← Dashboard example</a><span class="muted">Esc to return</span></div>
     <header id="detailHead"></header>
     <div id="detailStatus" class="status" role="status" aria-live="polite"></div>
     <div id="detailStats" class="detail-stats"></div>
@@ -206,15 +206,18 @@ const snippet = value => {const s=String(value ?? "").replace(/\s+/g," ").trim()
 const ago = ms => {if(!number(ms))return "Unknown";const m=Math.max(0,(Date.now()-ms)/60000);return m<1?"Just now":m<60?`${Math.floor(m)}m ago`:m<1440?`${Math.floor(m/60)}h ago`:`${Math.floor(m/1440)}d ago`;};
 const defaults = {days:7,sort:"input",agent:"all",group:true};
 const exampleMode = location.pathname === "/example";
+const exampleDashboard = location.pathname === "/example/dashboard";
 let preferences={...defaults};
-try{const p=JSON.parse(localStorage.getItem("agent-sessions.preferences.v1")||"{}");if(p&&typeof p==="object")preferences={...defaults,...p};}catch{}
+if(!exampleDashboard&&!exampleMode){
+  try{const p=JSON.parse(localStorage.getItem("agent-sessions.preferences.v1")||"{}");if(p&&typeof p==="object")preferences={...defaults,...p};}catch{}
+}
 if(![1,3,7,30,90].includes(Number(preferences.days)))preferences.days=7;
 if(!["input","output","updated","ctx_max","requests"].includes(preferences.sort))preferences.sort="input";
 if(!["all","codex","muse","claude"].includes(preferences.agent))preferences.agent="all";
 preferences.group=typeof preferences.group==="boolean"?preferences.group:true;
 const state={rows:[],roots:[],progress:{done:0,total:0,running:false},received:false,loading:false,error:"",last:0,expanded:new Set(),detail:null,returnFocus:"",scroll:0};
 let listController,detailController,pollTimer,listGeneration=0,detailGeneration=0,timeline,toastTimer;
-const save = () => {try{localStorage.setItem("agent-sessions.preferences.v1",JSON.stringify(preferences));}catch{}};
+const save = () => {if(!exampleDashboard&&!exampleMode){try{localStorage.setItem("agent-sessions.preferences.v1",JSON.stringify(preferences));}catch{}}};
 function notify(message){$("toast").textContent=message;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,5000);}
 function totals(rows){const t={input:0,cached:0,output:0,requests:0,compactions:0,followups:0,ctx_max:0,updated:0,start:Infinity,high:0};for(const r of rows){for(const k of ["input","cached","output","requests","compactions","followups"])t[k]+=number(r.s[k]);t.high+=number(r.s.input)*Math.max(0,Math.min(1,number(r.s.over200)));t.ctx_max=Math.max(t.ctx_max,number(r.s.ctx_max));t.updated=Math.max(t.updated,number(r.s.updated));if(number(r.s.start))t.start=Math.min(t.start,number(r.s.start));}t.over200=t.input?t.high/t.input:null;return t;}
 function forest(sessions){
@@ -230,15 +233,15 @@ function matching(){const eligible=r=>preferences.agent==="all"||r.s.agent===pre
 function compare(a,b){return (b.total[preferences.sort]-a.total[preferences.sort])||a.root.key.localeCompare(b.root.key);}
 function focusKey(){return document.activeElement?.dataset?.focus||"";}
 function restoreFocus(key){if(!key)return false;const target=Array.from(document.querySelectorAll("[data-focus]")).find(e=>e.dataset.focus===key);if(target)target.focus({preventScroll:true});return Boolean(target);}
-function renderStatus(){const box=$("status");box.className="status"+(state.error?" error":"");if(state.error){box.innerHTML=`<span>${h(state.error)}${state.received?" Showing the last successful snapshot.":""}</span><button id="retryList">Retry</button>`;$("retryList").onclick=()=>loadSessions();}else if(state.loading&&!state.received){box.innerHTML='<span class="pulse" aria-hidden="true"></span><span>Reading local logs…</span>';}else if(state.progress.running){const done=number(state.progress.done),total=number(state.progress.total);box.innerHTML=`<span class="pulse" aria-hidden="true"></span><span>Scanning logs ${exact(done)}/${exact(total)} · results are partial</span><progress aria-label="Logs scanned" ${total?`max="${total}" value="${Math.min(done,total)}"`:""}></progress>`;}else{box.textContent=state.received?`Scan complete · snapshot ${date(state.last)}`:"Waiting for local server…";}$("refresh").disabled=state.loading;}
+function renderStatus(){const box=$("status");box.className="status"+(state.error?" error":"");if(state.error){box.innerHTML=`<span>${h(state.error)}${state.received?" Showing the last successful snapshot.":""}</span><button id="retryList">Retry</button>`;$("retryList").onclick=()=>loadSessions();}else if(exampleDashboard){box.textContent=state.received?"Synthetic logs · bundled Codex run":"Loading example…";}else if(state.loading&&!state.received){box.innerHTML='<span class="pulse" aria-hidden="true"></span><span>Reading local logs…</span>';}else if(state.progress.running){const done=number(state.progress.done),total=number(state.progress.total);box.innerHTML=`<span class="pulse" aria-hidden="true"></span><span>Scanning logs ${exact(done)}/${exact(total)} · results are partial</span><progress aria-label="Logs scanned" ${total?`max="${total}" value="${Math.min(done,total)}"`:""}></progress>`;}else{box.textContent=state.received?`Scan complete · snapshot ${date(state.last)}`:"Waiting for local server…";}$("refresh").disabled=state.loading;}
 function renderList(){
   renderStatus();if(state.detail)return;
   const oldFocus=focusKey(),scroll=window.scrollY,groups=matching(),members=groups.flatMap(g=>g.members),t=totals(members),ready=state.received;
   const value=(v)=>ready?v:"—",risk=members.filter(r=>number(r.s.compactions)>=2).length;
   $("summary").innerHTML=`<div class="stat"><div class="stat-label">Total input tokens</div><div class="stat-value num" data-stat="input" title="${exact(t.input)}">${value(fmt(t.input))}</div><div class="stat-note">${ready?fmt(t.cached):"—"} cached · included in input</div></div><div class="stat"><div class="stat-label">Total output tokens</div><div class="stat-value num" data-stat="output" title="${exact(t.output)}">${value(fmt(t.output))}</div></div><div class="stat"><div class="stat-label">Sessions / runs</div><div class="stat-value num" data-stat="sessions">${value(exact(members.length))}<small> / ${value(exact(groups.length))}</small></div><div class="stat-note">Individual logs / grouped runs</div></div><div class="stat"><div class="stat-label">Input above 200K context</div><div class="stat-value num ${t.over200>.25?"danger":""}" data-stat="over200">${value(pct(t.over200))}</div><div class="stat-note">${t.over200>.25?"Above the 25% signal threshold":"Input-weighted share"}</div></div><div class="stat"><div class="stat-label">Compactions</div><div class="stat-value num" data-stat="compactions">${value(exact(t.compactions))}</div><div class="stat-note">${ready?exact(risk):"—"} sessions with 2 or more</div></div>`;
-  $("scope").textContent=`${preferences.days==1?"24-hour":preferences.days+"-day"} selection · ${preferences.agent==="all"?"all agents":agentName(preferences.agent)}`;
+  $("scope").textContent=exampleDashboard?"Bundled example":`${preferences.days==1?"24-hour":preferences.days+"-day"} selection · ${preferences.agent==="all"?"all agents":agentName(preferences.agent)}`;
   const top=groups.slice().sort((a,b)=>b.total.input-a.total.input||a.root.key.localeCompare(b.root.key)).slice(0,3);
-  $("topRuns").innerHTML=top.map((g,i)=>`<button class="top-run" data-open="${h(g.root.key)}" data-focus="top:${h(g.root.key)}" aria-label="Open top run ${i+1}: ${h(snippet(title(g.root.s)))}"><span class="rank">0${i+1}</span><span><span class="top-title">${h(snippet(title(g.root.s)))}</span><span class="top-meta">${h(g.root.s.project)} · ${g.members.length} ${g.members.length===1?"session":"sessions"}${g.members.length!==g.root.members.length?" matching":""}</span></span><span class="top-value num" title="${exact(g.total.input)} input tokens">${fmt(g.total.input)}</span></button>`).join("")||`<div class="top-empty">${!ready?"Top runs will appear as logs arrive.":"No runs in this selection."}</div>`;
+  $("topRuns").innerHTML=top.map((g,i)=>`<button class="top-run" data-open="${h(g.root.key)}" data-focus="top:${h(g.root.key)}" aria-label="Open top run ${i+1}: ${h(snippet(title(g.root.s)))}"><span class="rank">0${i+1}</span><span><span class="top-title">${h(snippet(title(g.root.s)))}</span><span class="top-meta">${h(g.root.s.project)} · ${g.members.length} ${g.members.length===1?"session":"sessions"}${g.members.length!==g.root.members.length?" matching":""}</span></span><span class="top-value num" title="${exact(g.total.input)} input tokens">${fmt(g.total.input)}</span></button>`).join("")||`<div class="top-empty">${ready?"No runs in this selection.":exampleDashboard?"The sample run will appear here.":"Top runs will appear as logs arrive."}</div>`;
   const query=$("search").value.trim().toLowerCase(),matches=r=>[r.s.title,r.s.nick,r.s.project,r.s.model,r.s.id,r.s.path].some(v=>String(v||"").toLowerCase().includes(query));
   let list;
   if(preferences.group)list=groups.filter(g=>!query||g.members.some(matches)).sort(compare);
@@ -249,7 +252,16 @@ function renderList(){
     const grouped=preferences.group&&g.root.members.length>1,opened=state.expanded.has(g.root.key),children=g.members.filter(r=>r!==g.root);
     return `<li>${rowHTML(g.root,g.total,g.members.length,grouped,opened,false,preferences.group&&g.members.length!==g.root.members.length)}${grouped&&opened?`<ul class="children" aria-label="Subagents of ${h(snippet(title(g.root.s)))}">${children.map(r=>`<li>${rowHTML(r,totals([r]),1,false,false,true,false)}</li>`).join("")}</ul>`:""}</li>`;
   }).join("");
-  if(!list.length){let heading="No sessions found",message="Try another period or agent filter.";if(state.error&&!ready){heading="Could not load sessions";message="Check that the local Python server is running, then retry above.";}else if(!ready||state.progress.running){heading="Scanning your logs";message="Sessions will appear here as the server reads them.";}else if(query){heading="No matching sessions";message="Try a shorter title, a project name, or a session ID.";}$("sessionList").innerHTML=`<li class="empty"><h3>${heading}</h3><p>${message}</p>${query?'<button id="clearSearch">Clear search</button>':""}</li>`;if($("clearSearch"))$("clearSearch").onclick=()=>{$("search").value="";renderList();$("search").focus();};}
+  if(!list.length){
+    let heading="No sessions found",message=exampleDashboard?"Try another agent filter.":"Try another period or agent filter.";
+    if(state.error&&!ready){heading="Could not load sessions";message="Check that the local Python server is running, then retry above.";}
+    else if(!ready||state.progress.running){
+      heading=exampleDashboard?"Loading example":"Scanning your logs";
+      message=exampleDashboard?"The sample sessions will appear here.":"Sessions will appear here as the server reads them.";
+    }else if(query){heading="No matching sessions";message="Try a shorter title, a project name, or a session ID.";}
+    $("sessionList").innerHTML=`<li class="empty"><h3>${heading}</h3><p>${message}</p>${query?'<button id="clearSearch">Clear search</button>':""}</li>`;
+    if($("clearSearch"))$("clearSearch").onclick=()=>{$("search").value="";renderList();$("search").focus();};
+  }
   restoreFocus(oldFocus);window.scrollTo(0,scroll);
 }
 function rowHTML(r,t,count,grouped,opened,child,partial){
@@ -261,7 +273,17 @@ async function loadSessions(force=false,reset=false){
   clearTimeout(pollTimer);listController?.abort();const controller=new AbortController(),generation=++listGeneration;listController=controller;
   if(reset){state.rows=[];state.roots=[];state.received=false;state.progress={done:0,total:0,running:false};state.expanded.clear();}
   state.loading=true;state.error="";if(reset||!state.received)renderList();else renderStatus();const timeout=setTimeout(()=>controller.abort(),30000);
-  try{const response=await fetch(`/api/sessions?days=${Number(preferences.days)}${force?"&refresh=1":""}`,{signal:controller.signal,cache:"no-store",redirect:"error"});const data=await response.json();if(generation!==listGeneration)return;if(!response.ok||data.error)throw new Error(data.error||`Server returned HTTP ${response.status}.`);if(!Array.isArray(data.sessions)||!data.progress)throw new Error("The server returned an invalid sessions response.");forest(data.sessions);state.progress=data.progress;state.received=true;state.last=Date.now();}
+  try{
+    const url=exampleDashboard?"/api/example":`/api/sessions?days=${Number(preferences.days)}${force?"&refresh=1":""}`;
+    const response=await fetch(url,{signal:controller.signal,cache:"no-store",redirect:"error"});
+    const data=await response.json();
+    if(generation!==listGeneration)return;
+    if(!response.ok||data.error)throw new Error(data.error||`Server returned HTTP ${response.status}.`);
+    if(!Array.isArray(data.sessions)||(!exampleDashboard&&!data.progress))throw new Error("The server returned an invalid sessions response.");
+    forest(data.sessions);
+    if(!exampleDashboard)state.progress=data.progress;
+    state.received=true;state.last=Date.now();
+  }
   catch(error){if(generation!==listGeneration)return;state.error=error.name==="AbortError"?"The local server took too long to respond.":String(error.message||error);}
   finally{clearTimeout(timeout);if(generation===listGeneration){state.loading=false;renderList();if(!state.error&&state.progress.running&&!document.hidden)pollTimer=setTimeout(()=>loadSessions(),1200);}}
 }
@@ -280,7 +302,7 @@ function showDetail(root,push=true,example=null){resetTrace();
   if(!example)loadDetail(root);
 }
 function closeDetail(){resetTrace();detailGeneration++;detailController?.abort();timeline?.destroy();timeline=null;state.detail=null;$("detailView").hidden=true;$("listView").hidden=false;renderList();requestAnimationFrame(()=>{if(!restoreFocus(state.returnFocus))$("listTitle").focus({preventScroll:true});window.scrollTo(0,state.scroll);});}
-function goBack(){if(exampleMode)location.assign("/");else if(history.state?.agentSessionsDetail)history.back();else closeDetail();}
+function goBack(){if(exampleMode)location.assign($("exampleBack").href);else if(history.state?.agentSessionsDetail)history.back();else closeDetail();}
 function renderDetail(root,data){
   const comps=data.agents.reduce((n,a)=>n+(a.compactions||[]).length,0),points=data.agents.reduce((n,a)=>n+(a.points||[]).length,0),spans=data.agents.reduce((n,a)=>n+(a.spans||[]).length,0);
   $("detailStatus").className="status";
@@ -315,17 +337,44 @@ $("agent").onchange=()=>{preferences.agent=$("agent").value;save();renderList();
 $("group").onclick=()=>{preferences.group=!preferences.group;$("group").setAttribute("aria-pressed",String(preferences.group));save();renderList();};
 let searchTimer;$("search").oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(renderList,100);};
 $("refresh").onclick=()=>loadSessions(true);
-$("listView").addEventListener("click",e=>{const open=e.target.closest("[data-open]"),toggle=e.target.closest("[data-toggle]");if(open){const root=state.roots.find(r=>r.key===open.dataset.open);if(root)showDetail(root);}else if(toggle){const key=toggle.dataset.toggle;state.expanded.has(key)?state.expanded.delete(key):state.expanded.add(key);renderList();}});
+$("listView").addEventListener("click",e=>{
+  const open=e.target.closest("[data-open]"),toggle=e.target.closest("[data-toggle]");
+  if(open){
+    if(exampleDashboard){location.assign("/example");return;}
+    const root=state.roots.find(r=>r.key===open.dataset.open);
+    if(root)showDetail(root);
+  }else if(toggle){
+    const key=toggle.dataset.toggle;
+    state.expanded.has(key)?state.expanded.delete(key):state.expanded.add(key);
+    renderList();
+  }
+});
 $("back").onclick=goBack;
 $("tabs").addEventListener("click",e=>{const b=e.target.closest("[data-tab]");if(b)switchTab(b.dataset.tab);});
 $("tabs").addEventListener("keydown",e=>{const tabs=Array.from($("tabs").querySelectorAll("[data-tab]")),i=tabs.indexOf(document.activeElement);if(i<0)return;let next;if(e.key==="ArrowRight")next=(i+1)%tabs.length;else if(e.key==="ArrowLeft")next=(i+tabs.length-1)%tabs.length;else if(e.key==="Home")next=0;else if(e.key==="End")next=tabs.length-1;if(next!=null){e.preventDefault();switchTab(tabs[next].dataset.tab,true);}});
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&state.detail){e.preventDefault();if(traceIsVisible()&&traceView?.closePanel())return;goBack();}});
 window.addEventListener("popstate",()=>{if(state.detail&&!history.state?.agentSessionsDetail)closeDetail();else if(!state.detail&&history.state?.agentSessionsDetail&&state.lastRun)showDetail(state.lastRun,false);});
 document.addEventListener("visibilitychange",()=>{if(document.hidden)clearTimeout(pollTimer);else if(state.progress.running&&!state.loading&&!state.error)loadSessions();});
+function loadExampleDashboard(){
+  document.title="Dashboard example · Agent sessions";
+  $("listEyebrow").textContent="Dashboard example";
+  $("listIntro").textContent="Compare token usage for a Codex lead and its subagent.";
+  $("periodField").hidden=true;
+  $("refresh").hidden=true;
+  $("periodHelp").hidden=true;
+  $("listFootnote").hidden=true;
+  $("summary").setAttribute("aria-label","Example summary");
+  $("traceExampleLink").href="/example";
+  loadSessions();
+}
 async function loadExample(){
   document.title="Trace example · Agent sessions";
   $("listView").hidden=true;$("detailView").hidden=false;
   $("back").hidden=true;$("exampleBack").hidden=false;
+  if(new URLSearchParams(location.search).get("from")==="local"){
+    $("exampleBack").href="/";
+    $("exampleBack").textContent="← All sessions";
+  }
   $("detailHead").innerHTML='<h1>Trace example</h1>';
   $("tabs").hidden=true;$("panel-timeline").hidden=true;
   $("detailStatus").className="status";$("detailStatus").textContent="Loading example…";
@@ -690,7 +739,7 @@ async function loadTrace(root){const host=$("traceHost"),gen=++traceGen;traceCon
   catch(error){if(gen!==traceGen)return;traceData=null;host.innerHTML=`<div class="status error" role="alert"><span>${h(error.name==='AbortError'?'Trace request timed out.':error.message||error)}</span><button id="retryTrace">Retry trace</button></div>`;$("retryTrace").onclick=()=>loadTrace(root);}
   finally{clearTimeout(timeout);if(gen===traceGen)traceLoading=false;}}
 
-if(exampleMode)loadExample();else loadSessions();
+if(exampleMode)loadExample();else if(exampleDashboard)loadExampleDashboard();else loadSessions();
 
 </script>
 </body>

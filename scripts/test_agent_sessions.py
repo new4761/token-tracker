@@ -137,8 +137,12 @@ class AgentSessionsTests(unittest.TestCase):
             self.assertIn(b"Agent sessions", page.read())
 
         before = scanner.progress.copy()
-        with urllib.request.urlopen(base + "/example", timeout=10) as page:
-            self.assertIn(b"Trace example", page.read())
+        for path in ("/example", "/example/dashboard"):
+            with self.subTest(path=path), urllib.request.urlopen(base + path, timeout=10) as page:
+                self.assertEqual(page.headers.get_content_type(), "text/html")
+                html = page.read()
+                self.assertIn(b"Dashboard example", html)
+                self.assertIn(b"Trace example", html)
         sample = get("/api/example")
         self.assertEqual(scanner.progress, before)
         self.assertEqual({s["id"] for s in sample["sessions"]}, {"example-lead", "example-worker"})

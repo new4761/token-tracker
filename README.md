@@ -6,15 +6,22 @@ See how much context your coding agents use and where it goes. Agent Token Track
 - Open a Codex run to see its span trace and which tool calls and file reads contributed to repeated input.
 - Inspect Codex and Muse runs from the terminal with the included reporting script.
 
-## Dashboard preview
+## Interactive examples
 
-![Agent Token Tracker dashboard with separate input and output totals and grouped example runs](docs/screenshots/token-tracker-example.png)
+From the repository folder, run the command below and keep the terminal open. Both examples use bundled synthetic logs.
 
-The screenshot shows synthetic session logs.
+```sh
+python3 -B scripts/agent-sessions.py --example
+```
 
-## Interactive trace example
+- [Open the dashboard example](http://127.0.0.1:8765/example/dashboard) to compare input and output totals, search sessions, and expand the lead run to see its subagent.
+- [Open the trace example](http://127.0.0.1:8765/example) to follow the same run in the flame graph and compare per-request tokens in **Span list**. The command opens this page by default.
 
-From the dashboard, select **Trace example**, or launch it directly with `python3 -B scripts/agent-sessions.py --example`. The example opens at `/example` and uses bundled synthetic logs. Follow the lead and its subagent in the flame graph, or open **Span list** to compare input and output tokens for each model request.
+### Dashboard example
+
+![Agent Token Tracker dashboard with separate input and output totals and grouped runs](docs/screenshots/token-tracker-example.png)
+
+### Trace example
 
 ![Trace example flame graph showing the lead and subagent, with separate run input and output totals](docs/screenshots/token-tracker-trace.png)
 

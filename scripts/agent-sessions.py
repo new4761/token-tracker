@@ -455,7 +455,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
         days = float(q.get("days") or 30)
-        if url.path in ("/", "/example"):
+        if url.path in ("/", "/example", "/example/dashboard"):
             with open(PAGE, "rb") as fh:
                 return self.send(200, fh.read(), "text/html; charset=utf-8")
         if url.path == "/api/ping":
