@@ -2,17 +2,25 @@
 import importlib.util
 import json
 from pathlib import Path
+import socket
+import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 import urllib.request
 
 SCRIPT = Path(__file__).with_name("agent-sessions.py")
+FIXTURES = SCRIPT.with_name("test_fixtures")
 spec = importlib.util.spec_from_file_location("agent_sessions", SCRIPT)
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
+native_spec = importlib.util.spec_from_file_location("orca_data", SCRIPT.parents[1] / "orca-plugin" / "data.py")
+native = importlib.util.module_from_spec(native_spec)
+native_spec.loader.exec_module(native)
 
 
 def write(path, records):
@@ -25,6 +33,9 @@ class AgentSessionsTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="agent-sessions-")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        orca_database = patch.object(native, "orca_session_database", return_value=None)
+        orca_database.start()
+        self.addCleanup(orca_database.stop)
         app.ct.SESSIONS = str(root / "codex")
         app.ct.MUSE_SESSIONS = str(root / "muse")
         app.CLAUDE = str(root / "claude")
@@ -62,6 +73,144 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertEqual(cl["output"], 10)
         sub = app.claude_summary(str(Path(app.CLAUDE) / "proj/s1/subagents/agent-abc.jsonl"))
         self.assertEqual((sub["parent"], sub["nick"]), ("s1", "abc"))
+
+    def test_native_summary_and_trace_use_read_only_scoped_data(self):
+        with patch.object(native, "tracker", app):
+            discovered = app.session_files(7) + [("codex", str(self.outside))]
+            with patch.object(app, "session_files", return_value=discovered):
+                summary = native.local_summary(7, "output")
+                self.assertIn("moved or removed", native.local_trace(
+                    native.session_key(str(self.outside)), "a" * 64)["error"])
+            self.assertEqual((summary["count"], summary["input"], summary["output"]), (4, 251550, 41))
+            self.assertEqual([s["agent"] for s in summary["sessions"]], ["codex", "claude", "muse", "claude"])
+            row = summary["sessions"][0]
+            self.assertNotIn("path", row)
+            self.assertEqual(row["project"], "pos")
+            self.assertEqual(row["title"], "pos")
+            self.assertEqual(summary["sessions"][1]["title"], "Token review")
+            self.assertNotIn("Fix the login page", json.dumps(summary))
+            self.assertIn("changed", native.local_trace(row["key"], "1" * 64)["error"])
+            reply = native.local_trace(row["key"], row["sessionRef"])
+            self.assertEqual(reply["data"]["sessionRef"], row["sessionRef"])
+            self.assertEqual(reply["data"]["key"], row["key"])
+            self.codex.unlink()
+            self.assertIn("moved or removed", native.local_trace(row["key"], row["sessionRef"])["error"])
+        self.assertFalse(Path(app.CACHE).exists())
+
+    def test_native_summary_uses_saved_titles_for_the_matching_session(self):
+        home = self.codex.parents[4]
+        index = home / "session_index.jsonl"
+        write(index, [
+            {"id": "lead", "thread_name": "Old Codex title"},
+            {"id": "another", "thread_name": "Unrelated title"},
+            {"id": "lead", "thread_name": " Latest Codex title "},
+        ])
+        with index.open("a") as stream:
+            stream.write("{partial\n")
+        database = home / "agent-session-domain.db"
+        with sqlite3.connect(database) as db:
+            db.execute("create table agent_session_records (record_json text)")
+            db.executemany("insert into agent_session_records values (?)", [
+                ("{malformed",),
+                (json.dumps({
+                    "conversationName": "Saved\nOrca chat",
+                    "providerHandleChain": [{"handle": {"provider": "codex", "threadId": "lead"}}],
+                }),),
+                (json.dumps({
+                    "conversationName": "A different active thread",
+                    "providerHandleChain": [
+                        {"handle": {"provider": "codex", "threadId": "lead"}},
+                        {"handle": {"provider": "codex", "threadId": "another"}},
+                    ],
+                }),),
+            ])
+        with patch.object(native, "tracker", app), patch.object(native, "orca_session_database", return_value=database):
+            row = next(row for row in native.local_summary(7, "input")["sessions"] if row["agent"] == "codex")
+            self.assertEqual(row["title"], "Saved Orca chat")
+        with patch.object(native, "tracker", app):
+            row = next(row for row in native.local_summary(7, "input")["sessions"] if row["agent"] == "codex")
+            self.assertEqual(row["title"], "Latest Codex title")
+
+    def test_native_worker_trace_has_recorded_timing_parent_and_cache(self):
+        for agent in ("lead", "worker"):
+            file = self.codex.with_name(f"rollout-example-{agent}.jsonl")
+            file.write_bytes((FIXTURES / f"example-{agent}.jsonl.example").read_bytes())
+        # Refreshing usage counters can repeat the last request snapshot.
+        lines = file.read_text().splitlines(keepends=True)
+        lines.insert(-1, next(line for line in reversed(lines) if '"token_count"' in line))
+        lines.insert(-1, json.dumps({"timestamp": "2026-11-20T15:00:37.500Z", "type": "response_item",
+                                     "payload": {"type": "function_call_output", "call_id": "unmatched", "output": "done"}}) + "\n")
+        file.write_text("".join(lines))
+        with patch.object(native, "tracker", app):
+            args = (native.session_key(str(file)), native.session_reference("example-worker"))
+            trace = native.local_trace(*args)["data"]
+            with patch.object(native, "SPAN_LIMIT", 5):
+                partial = native.local_trace(*args)["data"]
+        self.assertEqual((trace["input"], trace["output"], trace["cached"], trace["requestCount"]),
+                         (65000, 2220, 37500, 7))
+        self.assertEqual((trace["spanCount"], trace["elapsedMs"]), (15, 43000))
+        rows = {s["id"]: s for s in trace["spans"]}
+        worker_turn = next(s for s in rows.values() if s["group"] == "Subagent 1" and s["kind"] == "turn")
+        self.assertEqual(rows[worker_turn["parentId"]]["label"], "Turn 1")
+        self.assertEqual(rows[worker_turn["parentId"]]["group"], "Lead")
+        self.assertEqual((worker_turn["offsetMs"], worker_turn["durationMs"]), (15000, 23000))
+        models = [s for s in rows.values() if s["kind"] == "model"]
+        self.assertTrue(all(s["durationMs"] is None for s in models))
+        self.assertEqual((sum(s["input"] for s in models), sum(s["output"] for s in models)), (65000, 2220))
+        tool = next(s for s in rows.values() if s["label"] == "spawn_agent")
+        self.assertEqual((tool["offsetMs"], tool["durationMs"]), (13000, 3000))
+        unmatched = next(s for s in rows.values() if s["label"] == "unknown")
+        self.assertIsNone(unmatched["durationMs"])
+        self.assertIsNone(unmatched["parentId"])
+        self.assertNotIn("src/reading-list.ts", json.dumps(trace))
+        self.assertNotIn("Add keyboard navigation", json.dumps(trace))
+        self.assertNotIn("npm test", json.dumps(trace))
+        self.assertEqual((partial["spanCount"], len(partial["spans"])), (15, 5))
+        ids = {s["id"] for s in partial["spans"]}
+        self.assertTrue(all(s["parentId"] is None or s["parentId"] in ids for s in partial["spans"]))
+
+    def test_native_span_projection_keeps_newest_with_ancestors_at_large_cap(self):
+        rows = [{"id": 0, "parentId": None, "offsetMs": 0, "durationMs": 1000}]
+        rows.extend({"id": i, "parentId": 0, "offsetMs": i, "durationMs": 1} for i in range(1, 302))
+        projected = native.trace_spans(rows)
+        ids = {s["id"] for s in projected["spans"]}
+        self.assertEqual((projected["spanCount"], len(ids)), (302, native.SPAN_LIMIT))
+        self.assertIn(0, ids)
+        self.assertIn(301, ids)
+        self.assertNotIn(1, ids)
+        self.assertEqual(native.trace_spans([]), {"spanCount": 0, "elapsedMs": None, "spans": []})
+
+    def test_native_web_launcher_starts_and_reuses_the_loopback_dashboard(self):
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
+        root = self.outside.parent
+        env = {"AGENT_SESSIONS_PORT": str(port), "AGENT_SESSIONS_CACHE": str(root / "web-cache.json"),
+               "CODEX_SESSIONS": str(root / "codex"), "MUSE_SESSIONS": str(root / "muse"),
+               "CLAUDE_PROJECTS": str(root / "claude")}
+        children = []
+        popen = subprocess.Popen
+
+        def start(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            self.addCleanup(child.wait, timeout=5)
+            self.addCleanup(child.terminate)
+            return child
+
+        with patch.dict("os.environ", env), patch.object(native, "tracker", app), \
+             patch.object(native.subprocess, "Popen", side_effect=start), \
+             patch.object(native.webbrowser, "open", return_value=True) as browser:
+            url = f"http://127.0.0.1:{port}/"
+            self.assertEqual(native.open_web_dashboard(), {"data": None})
+            self.assertEqual(native.open_web_dashboard(), {"data": None})
+            self.assertEqual(len(children), 1)
+            self.assertEqual(browser.call_count, 2)
+            browser.assert_called_with(url)
+            with urllib.request.urlopen(url, timeout=5) as response:
+                self.assertIn(b"Agent sessions", response.read())
+            with urllib.request.urlopen(url + "api/ping", timeout=5) as response:
+                self.assertEqual(json.load(response)["version"], app.WEB_API_VERSION)
 
     def test_trace_links_worker_turn_to_lead_call(self):
         ev = lambda ts, t, p: {"timestamp": ts, "type": t, "payload": p}

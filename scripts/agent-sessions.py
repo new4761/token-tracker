@@ -35,6 +35,8 @@ CLAUDE = os.path.expanduser(os.environ.get("CLAUDE_PROJECTS", "~/.claude/project
 CACHE = os.path.expanduser(os.environ.get("AGENT_SESSIONS_CACHE", "~/.agents/token-usage/sessions-cache.json"))
 PAGE = os.path.join(HERE, "agent-sessions.html")
 EXAMPLE_LOGS = ("example-lead.jsonl.example", "example-worker.jsonl.example")
+WEB_API_VERSION = 2
+DEFAULT_PORT = 8765
 IDLE_SECONDS = 2 * 3600
 NON_TOOL = ("startup prefix", "restart after compaction", "model output", "unattributed")
 BIG = ct.BIG_CONTEXT
@@ -50,7 +52,14 @@ def session_files(days):
     out += [("muse", f) for f in glob.glob(os.path.join(ct.MUSE_SESSIONS, "*", "*", "*", "*", "session.jsonl"))]
     out += [("claude", f) for f in glob.glob(os.path.join(CLAUDE, "*", "*.jsonl"))]
     out += [("claude", f) for f in glob.glob(os.path.join(CLAUDE, "*", "*", "subagents", "*.jsonl"))]
-    return [(a, f) for a, f in out if os.path.getmtime(f) >= cutoff]
+    recent = []
+    for agent, path in out:
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                recent.append((agent, path))
+        except FileNotFoundError:
+            continue
+    return recent
 
 
 def stats(reqs):
@@ -74,7 +83,7 @@ def codex_session_summary(s):
     t = s["totals"] or {}
     inp = t.get("input_tokens") or sum(s["reqs"])
     out = t.get("output_tokens")
-    return dict(stats(s["reqs"]), agent="codex", id=s["id"], parent=s["parent"], nick=s["nick"],
+    return dict(stats(s["reqs"]), agent="codex", id=s["id"], recorded_id=s["recorded_id"], parent=s["parent"], nick=s["nick"],
                 project=s["cwd"], model=s["model"], title=s["title"] or (f"subagent {s['nick']}" if s["nick"] else ""),
                 start=(ct.to_us(s["start"]) or 0) // 1000, input=inp,
                 cached=t.get("cached_input_tokens", 0), output=request_output(s) if out is None else out,
@@ -187,29 +196,35 @@ SUMMARIZERS = {"codex": codex_summary, "muse": muse_summary, "claude": claude_su
 # ---- cache + background scan ----------------------------------------------------------------
 
 class Scanner:
-    def __init__(self):
+    def __init__(self, *, read_cache=True):
         self.lock = threading.Lock()
         self.cache = {}
-        try:
-            with open(CACHE) as fh:
-                self.cache = json.load(fh)
-        except (OSError, ValueError):
-            pass
+        if read_cache:
+            try:
+                with open(CACHE) as fh:
+                    self.cache = json.load(fh)
+            except (OSError, ValueError):
+                pass
         self.progress = {"done": 0, "total": 0, "running": False}
 
-    def scan(self, days):
-        files = session_files(days)
+    def scan(self, days, *, files=None, persist=True):
+        if files is None:
+            files = session_files(days)
         with self.lock:
             if self.progress["running"]:
                 return
             self.progress = {"done": 0, "total": len(files), "running": True}
         dirty = False
-        for agent, f in files:
-            st = os.stat(f)
+        for index, (agent, f) in enumerate(files, 1):
+            try:
+                st = os.stat(f)
+            except FileNotFoundError:
+                with self.lock:
+                    self.progress["done"] = index
+                continue
             key = f"{st.st_mtime}:{st.st_size}"
             if agent == "codex":
-                # Refresh summaries made before per-request output was used as a fallback.
-                key = f"output-v2:{key}"
+                key = f"codex-v3:{key}"
             if self.cache.get(f, {}).get("key") != key:
                 try:
                     summ = SUMMARIZERS[agent](f)
@@ -221,10 +236,10 @@ class Scanner:
                     self.cache[f] = {"key": key, "s": summ}
                 dirty = True
             with self.lock:
-                self.progress["done"] += 1
+                self.progress["done"] = index
         with self.lock:
             self.progress["running"] = False
-        if dirty:
+        if dirty and persist:
             os.makedirs(os.path.dirname(CACHE), exist_ok=True)
             tmp = CACHE + ".tmp"
             with self.lock, open(tmp, "w") as fh:
@@ -459,7 +474,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with open(PAGE, "rb") as fh:
                 return self.send(200, fh.read(), "text/html; charset=utf-8")
         if url.path == "/api/ping":
-            return self.send(200, {"app": "agent-sessions"})
+            return self.send(200, {"app": "agent-sessions", "version": WEB_API_VERSION})
         if url.path == "/api/example":
             return self.send(200, example_run())
         if url.path == "/api/sessions":
@@ -496,31 +511,38 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def already_running(port):
+def running_version(port):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
-            return json.load(r).get("app") == "agent-sessions"
+            info = json.load(r)
+            if isinstance(info, dict) and info.get("app") == "agent-sessions":
+                return info.get("version", 1)
     except (OSError, ValueError):
-        return False
+        pass
+    return None
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--port", type=int, default=int(os.environ.get("AGENT_SESSIONS_PORT", 8765)))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("AGENT_SESSIONS_PORT", DEFAULT_PORT)))
     ap.add_argument("--days", type=float, default=30, help="initial scan window (the page can change it)")
     ap.add_argument("--no-open", action="store_true")
     ap.add_argument("--example", action="store_true", help="open the bundled synthetic trace")
     a = ap.parse_args(argv)
     url = f"http://127.0.0.1:{a.port}/{'example' if a.example else ''}"
-    if already_running(a.port):
+    version = running_version(a.port)
+    if version is not None and version != WEB_API_VERSION:
+        print(f"An older Token Tracker dashboard is running on port {a.port}. Stop it or choose another port.", file=sys.stderr)
+        return 1
+    if version == WEB_API_VERSION:
         print(f"agent-sessions already running: {url}")
         if not a.no_open:
             webbrowser.open(url)
         return 0
+    srv = Server(("127.0.0.1", a.port), Handler)
     Handler.scanner = Scanner()
     if not a.example:
         threading.Thread(target=Handler.scanner.scan, args=(a.days,), daemon=True).start()
-    srv = Server(("127.0.0.1", a.port), Handler)
     print(f"agent-sessions: {url}  (Ctrl-C to stop; stops itself after 2 idle hours)")
     if not a.no_open:
         webbrowser.open(url)

@@ -1,0 +1,13 @@
+{"timestamp":"2026-11-20T15:00:15.000Z","type":"session_meta","payload":{"id":"example-worker","cwd":"/example/reading-list","timestamp":"2026-11-20T15:00:15.000Z","source":{"subagent":{"thread_spawn":{"parent_thread_id":"example-lead","agent_nickname":"Review","agent_path":"/root/review"}}}}}
+{"timestamp":"2026-11-20T15:00:15.000Z","type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"example-worker-turn","parent_turn_id":"example-lead-turn"}}}
+{"timestamp":"2026-11-20T15:00:15.000Z","type":"turn_context","payload":{"model":"Example model"}}
+{"timestamp":"2026-11-20T15:00:15.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check keyboard focus coverage for the reading list"}]}}
+{"timestamp":"2026-11-20T15:00:16.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":6200,"cached_input_tokens":0,"output_tokens":150},"total_token_usage":{"input_tokens":6200,"cached_input_tokens":0,"output_tokens":150}}}}
+{"timestamp":"2026-11-20T15:00:20.000Z","type":"response_item","payload":{"type":"function_call","call_id":"search","name":"exec_command","arguments":"{\"cmd\":\"rg -n 'focus|Tab' tests/reading-list.test.ts\"}"}}
+{"timestamp":"2026-11-20T15:00:22.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"search","output":"14: focus starts on the first visible article"}}
+{"timestamp":"2026-11-20T15:00:23.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7350,"cached_input_tokens":5000,"output_tokens":250},"total_token_usage":{"input_tokens":13550,"cached_input_tokens":5000,"output_tokens":400}}}}
+{"timestamp":"2026-11-20T15:00:26.000Z","type":"response_item","payload":{"type":"function_call","call_id":"read-tests","name":"exec_command","arguments":"{\"cmd\":\"cat tests/reading-list.test.ts\"}"}}
+{"timestamp":"2026-11-20T15:00:29.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"read-tests","output":"The focus test covers entering the list and wrapping around the last item."}}
+{"timestamp":"2026-11-20T15:00:30.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":8250,"cached_input_tokens":6500,"output_tokens":420},"total_token_usage":{"input_tokens":21800,"cached_input_tokens":11500,"output_tokens":820}}}}
+{"timestamp":"2026-11-20T15:00:37.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The current test covers first-item focus and wraparound."}]}}
+{"timestamp":"2026-11-20T15:00:38.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"example-worker-turn"}}

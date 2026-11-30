@@ -31,7 +31,8 @@ import statistics
 import sys
 import time
 
-SESSIONS = os.path.expanduser(os.environ.get("CODEX_SESSIONS", "~/.codex/sessions"))
+SESSIONS = os.path.expanduser(os.environ.get("CODEX_SESSIONS", os.path.join(
+    os.environ.get("CODEX_HOME", "~/.codex"), "sessions")))
 IMAGE_TOKENS = 1500  # size guess for one image; scaled to measured growth anyway
 BIG_CONTEXT = 200_000
 READ_CMDS = ("cat", "sed", "head", "tail", "nl", "bat", "less", "jq")
@@ -58,19 +59,35 @@ def first_meta(path):
     try:
         with open(path, errors="ignore") as fh:
             for line in fh:
-                d = json.loads(line)
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(d, dict):
+                    continue
                 if d.get("type") == "session_meta":
-                    return d.get("payload") or {}
-                break
+                    meta = d.get("payload")
+                    return meta if isinstance(meta, dict) else {}
+                if d.get("type") not in ("event_msg", "turn_context"):
+                    break
     except (OSError, ValueError):
         pass
     return {}
 
 
-def rollouts(days):
-    cutoff = time.time() - days * 86400
+def rollouts(days=None):
     files = glob.glob(os.path.join(SESSIONS, "*", "*", "*", "rollout-*.jsonl"))
-    return [f for f in files if os.path.getmtime(f) >= cutoff]
+    if days is None:
+        return files
+    cutoff = time.time() - days * 86400
+    recent = []
+    for path in files:
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                recent.append(path)
+        except FileNotFoundError:
+            continue
+    return recent
 
 
 def parent_of(meta):
@@ -156,12 +173,16 @@ def parse(path):
     last_ts = None
     turns, call_meta = {}, {}
     model_open = None
+    current_turn = None
+    last_usage = None
     for line in read_lines(path):
         try:
             d = json.loads(line)
         except ValueError:
             continue
-        t, p = d.get("type"), d.get("payload") or {}
+        if not isinstance(d, dict) or not isinstance(d.get("payload"), dict):
+            continue
+        t, p = d.get("type"), d["payload"]
         ts = to_us(d.get("timestamp"))
         last_ts = ts or last_ts
         if mark is None:
@@ -170,6 +191,8 @@ def parse(path):
             meta = p
         elif t == "turn_context":
             model = p.get("model") or model
+            if p.get("turn_id") in turns:
+                current_turn = p["turn_id"]
         elif t == "compacted":
             for it in live:
                 it["end"] = len(reqs)
@@ -210,7 +233,7 @@ def parse(path):
                         target = str(args.get("target") or args.get("task_name") or "")
                     except (ValueError, AttributeError):
                         pass
-                call_meta[p.get("call_id")] = (p.get("name") or "", target)
+                call_meta[p.get("call_id")] = (p.get("name") or "", target, current_turn)
                 if p.get("name") == "followup_task":
                     followups += 1
             elif pt in ("function_call_output", "custom_tool_call_output"):
@@ -221,27 +244,40 @@ def parse(path):
                 cat, label, files = calls.get(p.get("call_id"), ("unknown", "?", []))
                 cat = "screenshots/images" if imgs else cat
                 start = max(call_ts.get(p.get("call_id")) or ts or 0, req_ts or 0)
-                tool, target = call_meta.get(p.get("call_id"), ("", ""))
+                tool, target, turn = call_meta.get(p.get("call_id"), ("", "", None))
+                logged_start = call_ts.get(p.get("call_id"))
                 span = {"kind": "tool", "start": start, "end": ts, "cat": cat, "label": label,
-                        "files": files[:8], "tok": 0, "item": None, "tool": tool, "target": target}
+                        "files": files[:8], "tok": 0, "item": None, "tool": tool, "target": target,
+                        "logged_start": logged_start, "turn": turn}
                 spans.append(span)
                 mark = ts
                 pending.append({"cat": cat, "label": label, "files": files, "span": span,
                                 "w": est_tokens(chars) + imgs * IMAGE_TOKENS})
         elif t == "event_msg" and p.get("type") == "task_started":
             att = p.get("turn_attribution") or {}
-            tid = att.get("turn_id") or f"turn-{len(turns)}"
+            tid = att.get("turn_id") or p.get("turn_id") or f"turn-{len(turns)}"
             turns[tid] = {"id": tid, "start": ts, "end": None, "parent": att.get("parent_turn_id"),
                           "from": att.get("initiating_agent_path")}
+            current_turn = tid
         elif t == "event_msg" and p.get("type") == "task_complete":
             tid = p.get("turn_id")
             if tid in turns:
                 turns[tid]["end"] = ts
+            if tid == current_turn:
+                current_turn = None
         elif t == "event_msg" and p.get("type") == "token_count" and p.get("info"):
             info = p["info"]
             last = info.get("last_token_usage") or {}
             ctx = last.get("input_tokens") or 0
-            totals = info.get("total_token_usage") or totals
+            cumulative = info.get("total_token_usage") or {}
+            # Codex can repeat its latest counters at turn boundaries. A complete
+            # unchanged snapshot with the same last usage is one observation.
+            if all(type(cumulative.get(key)) is int for key in (
+                    "input_tokens", "output_tokens", "cached_input_tokens")) and cumulative.get("input_tokens"):
+                if cumulative == totals and last == last_usage:
+                    continue
+            totals = cumulative or totals
+            last_usage = last
             if not ctx:  # compaction bookkeeping records carry no request
                 continue
             if base is None:
@@ -279,7 +315,8 @@ def parse(path):
             if model_open is not None:  # back-to-back requests: the previous one ended here
                 model_open["end"] = ts
             model_open = {"kind": "model", "start": ts, "end": None, "ctx": ctx, "out": prev_out,
-                          "n": len(reqs) + 1}
+                          "n": len(reqs) + 1, "turn": current_turn,
+                          "recorded_output": last.get("output_tokens"), "cached": last.get("cached_input_tokens")}
             spans.append(model_open)
             mark = req_ts = ts
             reqs.append(ctx)
@@ -290,12 +327,13 @@ def parse(path):
             it["end"] = len(reqs)
         it["carry"] = it["tok"] * (it["end"] - it["start"])
     parent, nick = parent_of(meta)
-    return {"id": meta.get("id") or os.path.basename(path), "path": path, "model": model,
+    return {"id": meta.get("id") or os.path.basename(path), "recorded_id": bool(meta.get("id")),
+            "path": path, "model": model,
             "cwd": os.path.basename(meta.get("cwd") or ""), "parent": parent, "nick": nick,
             "start": meta.get("timestamp"), "reqs": reqs, "compactions": compactions, "items": items,
             "skills_tok": skills_tok, "totals": totals, "followups": followups, "spans": spans,
             "title": title, "last_ts": last_ts,
-            "turns": [dict(v, end=v["end"] or last_ts) for v in turns.values()],
+            "turns": [dict(v, end=v["end"] or last_ts, recorded_end=v["end"]) for v in turns.values()],
             "agent_path": parent_path(meta)}
 
 

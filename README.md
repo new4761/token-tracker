@@ -41,7 +41,30 @@ The dashboard opens at `http://127.0.0.1:8765/`. The first scan can take a minut
 
 To start without opening a browser, use `--no-open`. If another app uses port 8765, use `--port 8766` and open `http://127.0.0.1:8766/`. Use `--days N` to set the initial scan window.
 
-## Optional Orca launcher
+## Orca native plugin
+
+The **Token Tracker** plugin appears as a chart icon in Orca’s right sidebar after installation. **Open web dashboard** starts or reuses the bundled Python dashboard on the Orca host and opens it in that host’s default browser. It listens on `127.0.0.1:8765` by default, just like running `python3 -B scripts/agent-sessions.py` from the checkout.
+
+Opening **Token Tracker** loads the last seven days of local sessions. Use the range and sort controls to narrow the list. Input, output and cache hit rate appear together. The gear opens the exact-count setting. The external-link icon opens the local dashboard. The range selects sessions by their last update and totals cover full sessions, including those beyond the 50 shown.
+
+Codex rows show the saved Orca chat name when it can be matched on macOS, then the saved Codex title from the local session index, with the workspace name as the fallback. The row and its trace share the short session reference. The native list uses saved title metadata and keeps opening messages out of the sidebar.
+
+Select a Codex session row to open its **Waterfall** inside Orca. **By parent** shows recorded turn relationships and **By time** orders spans by timestamp. Use **Agent groups** to hide or show an agent, and select a turn to collapse or expand its children. Select a span for its timestamps, parent and recorded token usage. Model usage markers report when Codex recorded the counts. Provider request duration is typically unavailable. Tool intervals use matched call and result timestamps, and per-tool context attribution is estimated.
+
+The panel renders 24 spans initially and retains up to 160 recent spans with their recorded ancestors. **Agents**, **Requests**, and **Context** provide further detail, with up to 100 model request records. A trace read failure shows the reason and a retry action. Muse and Claude Code remain summary-only in Orca.
+
+You need Orca 1.4.248 or later and Python 3.9 or later on the host running Orca. From the checkout containing `orca-plugin.json`, run:
+
+```sh
+orca plugin inspect . --json
+orca plugin install . --json
+```
+
+Review the access Orca lists before approving the command it prints. The plugin needs Orca’s **trusted worker** access because its local Node worker starts the bundled Python reader with your account’s filesystem access. It requests zero additional Orca capabilities. The Python reader uses the same log locations as the standalone tracker and reads them without using its summary cache and makes zero model calls. Set `TOKEN_TRACKER_PYTHON` in Orca’s environment to the absolute path to Python if Orca cannot find it.
+
+Open the chart icon in the right sidebar, or run `orca plugin open local.token-tracker --panel usage --json`. To check the plugin from the checkout without installing it, run `orca plugin validate . --json`, `orca plugin test . --json`, and `orca plugin check . --json`.
+
+### Optional Orca Run Command
 
 In Orca, open the run-command dropdown next to the terminal and choose **+ Command**. Name it **Token Tracker** and enter the command below with the absolute path to your checkout.
 
@@ -59,7 +82,7 @@ Send your AI assistant the [copy-paste install prompt](INSTALL-FOR-AI.md), which
 
 | Agent | Default location | Environment override |
 | --- | --- | --- |
-| Codex | `~/.codex/sessions` | `CODEX_SESSIONS` |
+| Codex | `~/.codex/sessions` | `CODEX_SESSIONS` or `CODEX_HOME` |
 | Muse | `~/.local/share/muse/sessions` | `MUSE_SESSIONS` |
 | Claude Code | `~/.claude/projects` | `CLAUDE_PROJECTS` |
 

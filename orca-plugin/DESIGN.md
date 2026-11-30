@@ -1,0 +1,9 @@
+# Token Tracker native sidebar
+
+The overview uses Orca’s native spacing and theme tokens. Refresh and Open web dashboard are labeled icons beside the title. Range and sort use equal-width controls on one row. Input, output and cache hit rate share the next row. The exact-count switch sits under Settings. Each compact session row has two lines and a visible Trace affordance when the whole row opens a Codex trace. Back restores the same range, sort and rows.
+
+The Codex row heading shows the saved chat name, with the workspace name as the fallback. The heading uses the existing semibold text and truncates long titles so token counts stay visible. Muted metadata shows the workspace when it differs from the heading, followed by the agent, relative time and short reference. At narrow widths metadata can wrap. The trace heading shows the full display name, workspace when distinct, and the same reference. Check a named and unnamed session from the same workspace and a long title at 320 and 560 px.
+
+The selected Codex session opens on Waterfall. Bars share one clock, recorded from log timestamps. A marker represents a recorded event with no measured duration. Agent and turn controls expand or collapse rows in parent-first order. Span selection shows exact recorded usage, timing availability and recorded parent evidence. Agents, Requests and Context remain secondary. A trace read failure gives a specific reason and retries the same selection.
+
+The rendered review covers 320 and 560 px in Orca’s light and dark themes. It requires two real sessions, one expanded hierarchy, a selected span, preserved filters on Back, and a failed real trace request. At the design stage the installed V4 evidence established only synthetic waterfall screenshots and overview controls. V5 requires desktop confirmation from real logs.
