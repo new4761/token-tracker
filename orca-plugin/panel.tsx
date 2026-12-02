@@ -30,7 +30,7 @@ const sortOptions = [
   { value: 'input', label: 'Most input' },
   { value: 'output', label: 'Most output' },
 ]
-const agentNames = { codex: 'Codex', claude: 'Claude Code', muse: 'Muse' }
+const agentNames = { codex: 'Codex', claude: 'Claude Code', muse: 'Muse', pi: 'Pi', antigravity: 'Antigravity' }
 const days = atom<Days>(7)
 const sort = atom<Sort>('updated')
 const summary = atom<Reply<Summary> | null>(null)

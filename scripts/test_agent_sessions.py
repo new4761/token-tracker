@@ -39,6 +39,8 @@ class AgentSessionsTests(unittest.TestCase):
         app.ct.SESSIONS = str(root / "codex")
         app.ct.MUSE_SESSIONS = str(root / "muse")
         app.CLAUDE = str(root / "claude")
+        app.PI_SESSIONS = str(root / "pi")
+        app.ANTIGRAVITY_BRAIN = str(root / "antigravity")
         app.CACHE = str(root / "cache.json")
         tc = lambda ts, i: {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {
             "last_token_usage": {"input_tokens": i, "output_tokens": 10}, "total_token_usage": {"input_tokens": i}}}}
@@ -57,6 +59,30 @@ class AgentSessionsTests(unittest.TestCase):
         self.claude = root / "claude/proj/s1.jsonl"
         write(self.claude, [{"type": "ai-title", "aiTitle": "Token review"}, cl("m1", 90), cl("m1", 90), cl("m2", 190)])
         write(root / "claude/proj/s1/subagents/agent-abc.jsonl", [cl("m9", 40)])
+        self.pi = root / "pi/--w-deepseek-app--/2026-11-23T02-00-00-000Z_pi-1.jsonl"
+        write(self.pi, [
+            {"type": "session", "version": 3, "id": "pi-1", "timestamp": "2026-11-23T02:00:00.000Z", "cwd": "/w/deepseek-app"},
+            {"type": "session_info", "name": "DeepSeek debug"},
+            {"type": "model_change", "provider": "deepseek", "modelId": "deepseek-chat"},
+            {"type": "message", "timestamp": "2026-11-23T02:00:01.000Z", "message": {
+                "role": "assistant", "provider": "deepseek", "model": "deepseek-chat", "timestamp": 1795399201000,
+                "usage": {"input": 100, "cacheRead": 200, "cacheWrite": 50, "output": 8, "totalTokens": 358}}},
+            {"type": "message", "timestamp": "2026-11-23T02:00:02.000Z", "message": {
+                "role": "assistant", "provider": "deepseek", "model": "deepseek-chat", "timestamp": 1795399202000,
+                "usage": {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "totalTokens": 0}}},
+            {"type": "compaction", "timestamp": "2026-11-23T02:00:03.000Z", "tokensBefore": 350},
+            {"type": "message", "timestamp": "2026-11-23T02:00:04.000Z", "message": {
+                "role": "assistant", "provider": "deepseek", "model": "deepseek-reasoner", "timestamp": 1795399204000,
+                "usage": {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 7, "totalTokens": 157}}},
+        ])
+        self.antigravity = root / "antigravity/conv-1234/.system_generated/logs/transcript.jsonl"
+        write(self.antigravity, [
+            {"step_index": 0, "source": "USER", "type": "USER_INPUT", "created_at": "2026-11-23T03:00:00Z"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-23T03:00:01Z",
+             "model": "gemini-4-neon-medium", "input_tokens": 100, "cache_read_tokens": 300, "output_tokens": 12},
+            {"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-23T03:00:05Z",
+             "model": "gemini-4-neon-medium", "input_tokens": 50, "cache_read_tokens": 450, "output_tokens": 6},
+        ])
         self.outside = root / "elsewhere.jsonl"
         self.outside.write_text("{}\n")
 
@@ -73,6 +99,14 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertEqual(cl["output"], 10)
         sub = app.claude_summary(str(Path(app.CLAUDE) / "proj/s1/subagents/agent-abc.jsonl"))
         self.assertEqual((sub["parent"], sub["nick"]), ("s1", "abc"))
+        pi = app.pi_summary(str(self.pi))
+        self.assertEqual((pi["agent"], pi["id"], pi["project"], pi["title"], pi["model"]),
+                         ("pi", "pi-1", "deepseek-app", "DeepSeek debug", "deepseek-reasoner"))
+        self.assertEqual((pi["requests"], pi["input"], pi["cached"], pi["output"], pi["compactions"]),
+                         (2, 500, 200, 15, 1))
+        ag = app.antigravity_summary(str(self.antigravity))
+        self.assertEqual((ag["agent"], ag["id"], ag["model"]), ("antigravity", "conv-1234", "gemini-4-neon-medium"))
+        self.assertEqual((ag["requests"], ag["input"], ag["cached"], ag["output"]), (2, 900, 750, 18))
 
     def test_native_summary_and_trace_use_read_only_scoped_data(self):
         with patch.object(native, "tracker", app):
@@ -81,13 +115,15 @@ class AgentSessionsTests(unittest.TestCase):
                 summary = native.local_summary(7, "output")
                 self.assertIn("moved or removed", native.local_trace(
                     native.session_key(str(self.outside)), "a" * 64)["error"])
-            self.assertEqual((summary["count"], summary["input"], summary["output"]), (4, 251550, 41))
-            self.assertEqual([s["agent"] for s in summary["sessions"]], ["codex", "claude", "muse", "claude"])
+            self.assertEqual((summary["count"], summary["input"], summary["output"]), (6, 252950, 74))
+            self.assertEqual([s["agent"] for s in summary["sessions"]], ["codex", "antigravity", "pi", "claude", "muse", "claude"])
             row = summary["sessions"][0]
             self.assertNotIn("path", row)
             self.assertEqual(row["project"], "pos")
             self.assertEqual(row["title"], "pos")
-            self.assertEqual(summary["sessions"][1]["title"], "Token review")
+            self.assertEqual(summary["sessions"][1]["title"], "gemini-4-neon-medium")
+            self.assertEqual(summary["sessions"][2]["title"], "DeepSeek debug")
+            self.assertEqual(summary["sessions"][3]["title"], "Token review")
             self.assertNotIn("Fix the login page", json.dumps(summary))
             self.assertIn("changed", native.local_trace(row["key"], "1" * 64)["error"])
             reply = native.local_trace(row["key"], row["sessionRef"])
@@ -187,7 +223,8 @@ class AgentSessionsTests(unittest.TestCase):
         root = self.outside.parent
         env = {"AGENT_SESSIONS_PORT": str(port), "AGENT_SESSIONS_CACHE": str(root / "web-cache.json"),
                "CODEX_SESSIONS": str(root / "codex"), "MUSE_SESSIONS": str(root / "muse"),
-               "CLAUDE_PROJECTS": str(root / "claude")}
+               "CLAUDE_PROJECTS": str(root / "claude"), "PI_SESSIONS": str(root / "pi"),
+               "ANTIGRAVITY_BRAIN": str(root / "antigravity")}
         children = []
         popen = subprocess.Popen
 
@@ -254,7 +291,7 @@ class AgentSessionsTests(unittest.TestCase):
         scanner.scan(3650)
         rows = scanner.sessions(3650)
         agents = sorted(r["agent"] for r in rows)
-        self.assertEqual(agents, ["claude", "claude", "codex", "muse"])
+        self.assertEqual(agents, ["antigravity", "claude", "claude", "codex", "muse", "pi"])
         self.assertEqual(next(r["output"] for r in rows if r["agent"] == "codex"), 20)
         self.assertTrue(Path(app.CACHE).exists())
         app.Handler.scanner = scanner
@@ -268,7 +305,7 @@ class AgentSessionsTests(unittest.TestCase):
             with urllib.request.urlopen(base + p, timeout=10) as r:
                 return json.load(r)
         self.assertEqual(get("/api/ping")["app"], "agent-sessions")
-        self.assertEqual(len(get("/api/sessions?days=3650")["sessions"]), 4)
+        self.assertEqual(len(get("/api/sessions?days=3650")["sessions"]), 6)
         tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.codex)))
         self.assertEqual([a["name"] for a in tl["agents"]], ["lead"])
         self.assertEqual((tl["total"], tl["output"]), (251000, 20))
@@ -278,6 +315,13 @@ class AgentSessionsTests(unittest.TestCase):
         self.assertEqual((tl["total"], tl["output"]), (300, 10))
         tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.muse)))
         self.assertEqual((tl["total"], tl["output"]), (1200, 6))
+        tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.pi)))
+        self.assertEqual(len(tl["agents"][0]["points"]), 2)
+        self.assertEqual((tl["total"], tl["output"]), (500, 15))
+        self.assertEqual(len(tl["agents"][0]["compactions"]), 1)
+        tl = get("/api/timeline?path=" + urllib.parse.quote(str(self.antigravity)))
+        self.assertEqual(len(tl["agents"][0]["points"]), 2)
+        self.assertEqual((tl["total"], tl["output"]), (900, 18))
         with self.assertRaises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(base + "/api/timeline?path=" + urllib.parse.quote(str(self.outside)), timeout=10)
         self.assertEqual(err.exception.code, 400)

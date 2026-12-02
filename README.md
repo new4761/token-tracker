@@ -85,6 +85,8 @@ Send your AI assistant the [copy-paste install prompt](INSTALL-FOR-AI.md), which
 | Codex | `~/.codex/sessions` | `CODEX_SESSIONS` or `CODEX_HOME` |
 | Muse | `~/.local/share/muse/sessions` | `MUSE_SESSIONS` |
 | Claude Code | `~/.claude/projects` | `CLAUDE_PROJECTS` |
+| Pi | `~/.pi/agent/sessions` | `PI_SESSIONS` or `PI_CODING_AGENT_DIR` |
+| Antigravity | `~/.gemini/antigravity-cli/brain` | `ANTIGRAVITY_BRAIN` |
 
 Set the corresponding environment variable before launching if your agent stores its sessions elsewhere. An empty list is expected on a fresh install without compatible logs. The date filter selects sessions by when their logs last changed. Token totals cover those sessions' full logs. Codex per-tool attribution is an estimate based on recorded token usage.
 

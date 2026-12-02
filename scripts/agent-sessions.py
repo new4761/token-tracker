@@ -32,6 +32,11 @@ ct = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ct)
 
 CLAUDE = os.path.expanduser(os.environ.get("CLAUDE_PROJECTS", "~/.claude/projects"))
+PI_SESSIONS = os.path.expanduser(
+    os.environ.get("PI_SESSIONS")
+    or (os.path.join(os.environ["PI_CODING_AGENT_DIR"], "sessions") if os.environ.get("PI_CODING_AGENT_DIR") else "~/.pi/agent/sessions")
+)
+ANTIGRAVITY_BRAIN = os.path.expanduser(os.environ.get("ANTIGRAVITY_BRAIN", "~/.gemini/antigravity-cli/brain"))
 CACHE = os.path.expanduser(os.environ.get("AGENT_SESSIONS_CACHE", "~/.agents/token-usage/sessions-cache.json"))
 PAGE = os.path.join(HERE, "agent-sessions.html")
 EXAMPLE_LOGS = ("example-lead.jsonl.example", "example-worker.jsonl.example")
@@ -43,7 +48,8 @@ BIG = ct.BIG_CONTEXT
 
 
 def roots():
-    return {"codex": ct.SESSIONS, "muse": ct.MUSE_SESSIONS, "claude": CLAUDE}
+    return {"codex": ct.SESSIONS, "muse": ct.MUSE_SESSIONS, "claude": CLAUDE,
+            "pi": PI_SESSIONS, "antigravity": ANTIGRAVITY_BRAIN}
 
 
 def session_files(days):
@@ -52,6 +58,8 @@ def session_files(days):
     out += [("muse", f) for f in glob.glob(os.path.join(ct.MUSE_SESSIONS, "*", "*", "*", "*", "session.jsonl"))]
     out += [("claude", f) for f in glob.glob(os.path.join(CLAUDE, "*", "*.jsonl"))]
     out += [("claude", f) for f in glob.glob(os.path.join(CLAUDE, "*", "*", "subagents", "*.jsonl"))]
+    out += [("pi", f) for f in glob.glob(os.path.join(PI_SESSIONS, "*", "*.jsonl"))]
+    out += [("antigravity", f) for f in glob.glob(os.path.join(ANTIGRAVITY_BRAIN, "*", ".system_generated", "logs", "transcript.jsonl"))]
     recent = []
     for agent, path in out:
         try:
@@ -190,7 +198,94 @@ def claude_summary(path):
                 output=sum(p[3] for p in pts), compactions=len(comps), followups=0)
 
 
-SUMMARIZERS = {"codex": codex_summary, "muse": muse_summary, "claude": claude_summary}
+def _ts_ms(val):
+    if isinstance(val, (int, float)) and val > 0:
+        return int(val)
+    if isinstance(val, str):
+        return (ct.to_us(val) or 0) // 1000
+    return 0
+
+
+def pi_parse(path):
+    pts, comps = [], []
+    title = cwd = model = sid = ""
+    for line in ct.read_lines(path):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        t = d.get("type")
+        if t == "session":
+            sid = sid or d.get("id") or ""
+            cwd = cwd or d.get("cwd") or ""
+        elif t == "session_info":
+            name = d.get("name")
+            if isinstance(name, str) and name.strip():
+                title = name.strip()
+        elif t == "model_change":
+            model = d.get("modelId") or model
+        elif t == "compaction":
+            comps.append(_ts_ms(d.get("timestamp")))
+        elif t == "message":
+            m = d.get("message") or {}
+            if m.get("role") != "assistant":
+                continue
+            u = m.get("usage") or {}
+            inp = u.get("input") or 0
+            cache_read = u.get("cacheRead") or 0
+            cache_write = u.get("cacheWrite") or 0
+            out = u.get("output") or 0
+            ctx = inp + cache_read + cache_write
+            if not ctx and (u.get("totalTokens") or 0) > out:
+                ctx = (u.get("totalTokens") or 0) - out
+            if not ctx:
+                continue
+            model = m.get("model") or model
+            ts = _ts_ms(m.get("timestamp")) or _ts_ms(d.get("timestamp"))
+            pts.append((ts, ctx, cache_read, out))
+    return pts, comps, title, cwd, model, sid
+
+
+def pi_summary(path):
+    pts, comps, title, cwd, model, sid = pi_parse(path)
+    reqs = [p[1] for p in pts]
+    return dict(stats(reqs), agent="pi", id=sid or os.path.basename(path)[:-6], parent=None, nick=None,
+                project=os.path.basename(cwd.rstrip("/\\")), model=model, title=title,
+                start=pts[0][0] if pts else 0, input=sum(reqs), cached=sum(p[2] for p in pts),
+                output=sum(p[3] for p in pts), compactions=len(comps), followups=0)
+
+
+def antigravity_parse(path):
+    pts, comps = [], []
+    model = ""
+    sid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
+    for line in ct.read_lines(path):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        inp = d.get("input_tokens") or 0
+        cache_read = d.get("cache_read_tokens") or 0
+        out = d.get("output_tokens") or 0
+        ctx = inp + cache_read
+        if not ctx:
+            continue
+        model = d.get("model") or model
+        pts.append((_ts_ms(d.get("created_at")), ctx, cache_read, out))
+    return pts, comps, "", "", model, sid
+
+
+def antigravity_summary(path):
+    pts, comps, title, cwd, model, sid = antigravity_parse(path)
+    reqs = [p[1] for p in pts]
+    return dict(stats(reqs), agent="antigravity", id=sid or os.path.basename(path)[:-6], parent=None, nick=None,
+                project="", model=model, title=title,
+                start=pts[0][0] if pts else 0, input=sum(reqs), cached=sum(p[2] for p in pts),
+                output=sum(p[3] for p in pts), compactions=len(comps), followups=0)
+
+
+SUMMARIZERS = {"codex": codex_summary, "muse": muse_summary, "claude": claude_summary,
+               "pi": pi_summary, "antigravity": antigravity_summary}
 
 
 # ---- cache + background scan ----------------------------------------------------------------
@@ -256,8 +351,11 @@ class Scanner:
 # ---- timeline -----------------------------------------------------------------------------
 
 def agent_of(path):
-    return "codex" if path.startswith(os.path.realpath(ct.SESSIONS)) else \
-           "muse" if path.startswith(os.path.realpath(ct.MUSE_SESSIONS)) else "claude"
+    real = os.path.realpath(path)
+    for agent, root in roots().items():
+        if real.startswith(os.path.realpath(root) + os.sep):
+            return agent
+    return "claude"
 
 
 def codex_run(path):
@@ -366,6 +464,20 @@ def timeline(path):
         return {"agents": agents, "cats": [], "categories": [], "top": [], "files": [],
                 "flags": simple_flags([("main", [p[1] for p in pts], len(comps))]),
                 "total": sum(p[1] for p in pts), "output": out}
+    if agent == "pi":
+        pts, comps, title, cwd, model, sid = pi_parse(path)
+        return {"agents": [{"name": title or os.path.basename(cwd.rstrip("/\\")) or "session", "model": model,
+                            "points": [[p[0], p[1]] for p in pts], "spans": [], "compactions": comps}],
+                "cats": [], "categories": [], "top": [], "files": [],
+                "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]),
+                "total": sum(p[1] for p in pts), "output": sum(p[3] for p in pts)}
+    if agent == "antigravity":
+        pts, comps, title, cwd, model, sid = antigravity_parse(path)
+        return {"agents": [{"name": model or sid[:8] or "session", "model": model,
+                            "points": [[p[0], p[1]] for p in pts], "spans": [], "compactions": comps}],
+                "cats": [], "categories": [], "top": [], "files": [],
+                "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]),
+                "total": sum(p[1] for p in pts), "output": sum(p[3] for p in pts)}
     pts, comps, title, cwd, model, sid = claude_parse(path)
     return {"agents": [{"name": title or "session", "model": model, "points": [[p[0], p[1]] for p in pts],
                         "spans": [], "compactions": comps}],

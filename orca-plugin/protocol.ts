@@ -4,7 +4,7 @@ export type Totals = { input: number; output: number }
 export type Session = Totals & {
   key: string
   sessionRef: string | null
-  agent: 'codex' | 'claude' | 'muse'
+  agent: 'codex' | 'claude' | 'muse' | 'pi' | 'antigravity'
   title: string
   project: string
   updated: number

@@ -100,6 +100,8 @@ def session_summary(row, codex_titles):
     project = os.path.basename((row.get("project") or "").rstrip("/\\"))[:80]
     if row["agent"] == "codex":
         title = codex_titles.get(row["id"]) or project or "Codex session"
+    elif row["agent"] == "antigravity":
+        title = " ".join((row.get("title") or "").split()) or row.get("model") or (row.get("id") or "")[:8] or "Antigravity session"
     else:
         title = " ".join((row.get("title") or "").split())
     reference = session_reference(row.get("id")) if row.get("recorded_id") else None
