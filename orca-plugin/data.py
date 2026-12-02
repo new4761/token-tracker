@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict, deque
 from contextlib import closing
+import glob
 import hashlib
 import importlib.util
 import json
@@ -104,7 +105,7 @@ def session_summary(row, codex_titles):
         title = " ".join((row.get("title") or "").split()) or row.get("model") or (row.get("id") or "")[:8] or "Antigravity session"
     else:
         title = " ".join((row.get("title") or "").split())
-    reference = session_reference(row.get("id")) if row.get("recorded_id") else None
+    reference = session_reference(row.get("id")) if (row.get("recorded_id") or row["agent"] in ("pi", "antigravity")) else None
     return {"key": session_key(row["path"]), "sessionRef": reference, "agent": row["agent"],
             "title": (title or project or "Untitled session")[:140], "project": project,
             "input": row.get("input") or 0, "output": row.get("output") or 0,
@@ -265,7 +266,76 @@ def trace_details(sessions, key, reference, lineage_incomplete):
                            for row in timeline["categories"]], **trace_spans(rows)}
 
 
+def simple_trace_details(data, agent, key, reference):
+    rows = []
+    requests = []
+    turns = {}
+    stamps = []
+    group = "Pi" if agent == "pi" else "Antigravity"
+
+    def add(kind, label, start, end=None, parent=None, **usage):
+        duration = (end - start) if start is not None and end is not None and end >= start else None
+        row = {"id": len(rows) + 1, "parentId": parent, "kind": kind, "group": group, "label": label,
+               "offsetMs": None, "durationMs": duration, **usage}
+        rows.append(row)
+        stamps.append(start)
+        return row
+
+    for number, turn in enumerate(data["turns"], 1):
+        row = add("turn", f"Turn {number}", turn["start"], turn["end"])
+        turns[turn["id"]] = row["id"]
+    for span in data["spans"]:
+        parent = turns.get(span["turn"])
+        if span["kind"] == "model":
+            label = f"model request {span['n']}"
+            usage = {"input": span["ctx"], "output": span["out"], "cached": span["cached"]}
+            row = add("model", label, span["start"], parent=parent, **usage)
+            requests.append((row, f"{group} · {label}", usage))
+        else:
+            add("tool", span["cat"], span["start"], span["end"], parent)
+
+    origin = min((stamp for stamp in stamps if stamp is not None), default=0)
+    for row, stamp in zip(rows, stamps):
+        if stamp is not None:
+            row["offsetMs"] = stamp - origin
+    requests = [{"label": label, "offsetMs": row["offsetMs"], **usage} for row, label, usage in requests]
+    requests.sort(key=lambda row: (row["offsetMs"] is not None, row["offsetMs"] or 0))
+
+    def total(field):
+        values = [request[field] for request in requests]
+        return sum(values) if all(type(value) is int and value >= 0 for value in values) else None
+
+    return {"key": key, "sessionRef": reference, "lineageIncomplete": False,
+            **{field: total(field) for field in ("input", "output", "cached")},
+            "requestCount": len(requests), "requests": requests[-REQUEST_LIMIT:],
+            "categories": [], **trace_spans(rows)}
+
+
 def local_trace(key, reference):
+    for agent, root_raw, pattern, parser in (
+        ("pi", tracker.PI_SESSIONS, os.path.join(tracker.PI_SESSIONS, "*", "*.jsonl"), tracker.pi_trace_data),
+        ("antigravity", tracker.ANTIGRAVITY_BRAIN,
+         os.path.join(tracker.ANTIGRAVITY_BRAIN, "*", ".system_generated", "logs", "transcript.jsonl"),
+         tracker.antigravity_trace_data),
+    ):
+        root = os.path.realpath(root_raw)
+        path = next((file for file in glob.glob(pattern) if session_key(file) == key), None)
+        if path is None:
+            continue
+        if not Path(os.path.realpath(path)).is_relative_to(root):
+            return {"error": f"The selected log resolves outside the configured {agent} sessions folder."}
+        try:
+            data = parser(path)
+        except OSError:
+            return {"error": f"The selected {agent} log could not be opened."}
+        except (ValueError, TypeError, AttributeError, KeyError):
+            return {"error": f"The selected {agent} log has an unsupported or damaged record."}
+        if session_reference(data["id"]) != reference:
+            return {"error": "The session in this file changed. Return to Sessions and refresh."}
+        if not data["turns"] and not data["spans"]:
+            return {"error": "The selected log contains no readable turn, model usage, or tool events."}
+        return {"data": simple_trace_details(data, agent, key, reference)}
+
     ct = tracker.ct
     root = os.path.realpath(ct.SESSIONS)
     try:

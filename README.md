@@ -51,7 +51,7 @@ Codex rows show the saved Orca chat name when it can be matched on macOS, then t
 
 Select a Codex session row to open its **Waterfall** inside Orca. **By parent** shows recorded turn relationships and **By time** orders spans by timestamp. Use **Agent groups** to hide or show an agent, and select a turn to collapse or expand its children. Select a span for its timestamps, parent and recorded token usage. Model usage markers report when Codex recorded the counts. Provider request duration is typically unavailable. Tool intervals use matched call and result timestamps, and per-tool context attribution is estimated.
 
-The panel renders 24 spans initially and retains up to 160 recent spans with their recorded ancestors. **Agents**, **Requests**, and **Context** provide further detail, with up to 100 model request records. A trace read failure shows the reason and a retry action. Muse and Claude Code remain summary-only in Orca.
+The panel renders 24 spans initially and retains up to 160 recent spans with their recorded ancestors. **Agents**, **Requests**, and **Context** provide further detail, with up to 100 model request records. A trace read failure shows the reason and a retry action. Pi and Antigravity sessions also open their native Waterfall, Agents, and Requests views; Muse and Claude Code remain summary-only in Orca.
 
 You need Orca 1.4.248 or later and Python 3.9 or later on the host running Orca. From the checkout containing `orca-plugin.json`, run:
 

@@ -13,12 +13,14 @@ Usage
 import argparse
 import bisect
 import collections
+from contextlib import closing
 import glob
 import http.server
 import importlib.util
 import json
 import os
 import socketserver
+import sqlite3
 import sys
 import threading
 import time
@@ -255,6 +257,42 @@ def pi_summary(path):
                 output=sum(p[3] for p in pts), compactions=len(comps), followups=0)
 
 
+def antigravity_meta(sid):
+    if not sid:
+        return "", "", None
+    db_path = os.path.join(os.path.dirname(os.path.abspath(ANTIGRAVITY_BRAIN)), "conversation_summaries.db")
+    if not os.path.isfile(db_path):
+        return "", "", None
+    try:
+        uri = "file:" + urllib.parse.quote(db_path) + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            row = db.execute(
+                "SELECT title, workspace_uris, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+                (sid,),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return "", "", None
+    if not row:
+        return "", "", None
+    title = " ".join((row[0] or "").split()) if isinstance(row[0], str) else ""
+    project = ""
+    if isinstance(row[1], str) and row[1]:
+        try:
+            uris = json.loads(row[1])
+            if isinstance(uris, list):
+                for item in uris:
+                    if isinstance(item, str) and item:
+                        parsed = urllib.parse.unquote(urllib.parse.urlparse(item).path).rstrip("/\\")
+                        base = os.path.basename(parsed)
+                        if base:
+                            project = base
+                            break
+        except ValueError:
+            pass
+    parent = row[2] if isinstance(row[2], str) and row[2] else None
+    return title, project, parent
+
+
 def antigravity_parse(path):
     pts, comps = [], []
     model = ""
@@ -272,16 +310,204 @@ def antigravity_parse(path):
             continue
         model = d.get("model") or model
         pts.append((_ts_ms(d.get("created_at")), ctx, cache_read, out))
-    return pts, comps, "", "", model, sid
+    title, project, parent = antigravity_meta(sid)
+    return pts, comps, title, project, model, sid, parent
 
 
 def antigravity_summary(path):
-    pts, comps, title, cwd, model, sid = antigravity_parse(path)
+    pts, comps, title, project, model, sid, parent = antigravity_parse(path)
     reqs = [p[1] for p in pts]
-    return dict(stats(reqs), agent="antigravity", id=sid or os.path.basename(path)[:-6], parent=None, nick=None,
-                project="", model=model, title=title,
+    return dict(stats(reqs), agent="antigravity", id=sid or os.path.basename(path)[:-6], parent=parent, nick=None,
+                project=project, model=model, title=title,
                 start=pts[0][0] if pts else 0, input=sum(reqs), cached=sum(p[2] for p in pts),
                 output=sum(p[3] for p in pts), compactions=len(comps), followups=0)
+
+
+def pi_trace_data(path):
+    turns, spans, pending = [], [], {}
+    title = cwd = model = sid = ""
+    cur_turn = None
+    req_n = 0
+
+    def ensure_turn(ts):
+        nonlocal cur_turn
+        if cur_turn is None:
+            cur_turn = {"id": len(turns) + 1, "start": ts or None, "end": ts or None}
+            turns.append(cur_turn)
+        elif ts:
+            if cur_turn["start"] is None:
+                cur_turn["start"] = ts
+            cur_turn["end"] = max(cur_turn["end"] or ts, ts)
+        return cur_turn
+
+    for line in ct.read_lines(path):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        t = d.get("type")
+        if t == "session":
+            sid = sid or d.get("id") or ""
+            cwd = cwd or d.get("cwd") or ""
+        elif t == "session_info":
+            name = d.get("name")
+            if isinstance(name, str) and name.strip():
+                title = name.strip()
+        elif t == "model_change":
+            model = d.get("modelId") or model
+        elif t == "message":
+            m = d.get("message") or {}
+            role = m.get("role")
+            ts = _ts_ms(m.get("timestamp")) or _ts_ms(d.get("timestamp"))
+            if role == "user":
+                cur_turn = {"id": len(turns) + 1, "start": ts or None, "end": ts or None}
+                turns.append(cur_turn)
+            elif role == "assistant":
+                turn = ensure_turn(ts)
+                model = m.get("model") or model
+                u = m.get("usage") or {}
+                inp = u.get("input") or 0
+                cache_read = u.get("cacheRead") or 0
+                cache_write = u.get("cacheWrite") or 0
+                out = u.get("output") or 0
+                ctx = inp + cache_read + cache_write
+                if not ctx and (u.get("totalTokens") or 0) > out:
+                    ctx = (u.get("totalTokens") or 0) - out
+                if ctx:
+                    req_n += 1
+                    spans.append({"kind": "model", "turn": turn["id"], "n": req_n, "start": ts or None,
+                                  "end": None, "ctx": ctx, "cached": cache_read, "out": out})
+                content = m.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "toolCall":
+                            cid = block.get("id")
+                            name = str(block.get("name") or "tool")
+                            if cid:
+                                pending[cid] = (ts or None, name, turn["id"])
+                            else:
+                                spans.append({"kind": "tool", "turn": turn["id"], "start": ts or None,
+                                              "end": None, "tool": name, "cat": name, "label": name})
+            elif role == "toolResult":
+                turn = ensure_turn(ts)
+                cid = m.get("toolCallId")
+                name = str(m.get("toolName") or "tool")
+                started = pending.pop(cid, None) if cid else None
+                if started:
+                    st_ms, st_name, st_turn = started
+                    spans.append({"kind": "tool", "turn": st_turn, "start": st_ms,
+                                  "end": ts if ts and st_ms and ts >= st_ms else None,
+                                  "tool": st_name or name, "cat": st_name or name, "label": st_name or name})
+                else:
+                    spans.append({"kind": "tool", "turn": turn["id"], "start": ts or None,
+                                  "end": None, "tool": name, "cat": name, "label": name})
+    for st_ms, st_name, st_turn in pending.values():
+        spans.append({"kind": "tool", "turn": st_turn, "start": st_ms, "end": None,
+                      "tool": st_name, "cat": st_name, "label": st_name})
+    return {"id": sid or os.path.basename(path)[:-6], "title": title,
+            "project": os.path.basename(cwd.rstrip("/\\")), "model": model, "turns": turns, "spans": spans}
+
+
+def antigravity_trace_data(path):
+    turns, spans = [], []
+    pending_tools = collections.deque()
+    model = ""
+    sid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
+    cur_turn = None
+    req_n = 0
+
+    def flush_pending():
+        while pending_tools:
+            st_ms, name, tid = pending_tools.popleft()
+            spans.append({"kind": "tool", "turn": tid, "start": st_ms, "end": None,
+                          "tool": name, "cat": name, "label": name})
+
+    def ensure_turn(ts):
+        nonlocal cur_turn
+        if cur_turn is None:
+            cur_turn = {"id": len(turns) + 1, "start": ts or None, "end": ts or None}
+            turns.append(cur_turn)
+        elif ts:
+            if cur_turn["start"] is None:
+                cur_turn["start"] = ts
+            cur_turn["end"] = max(cur_turn["end"] or ts, ts)
+        return cur_turn
+
+    for line in ct.read_lines(path):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        t = d.get("type")
+        ts = _ts_ms(d.get("created_at"))
+        if t == "USER_INPUT":
+            flush_pending()
+            cur_turn = {"id": len(turns) + 1, "start": ts or None, "end": ts or None}
+            turns.append(cur_turn)
+        elif t == "PLANNER_RESPONSE":
+            flush_pending()
+            turn = ensure_turn(ts)
+            inp = d.get("input_tokens") or 0
+            cache_read = d.get("cache_read_tokens") or 0
+            out = d.get("output_tokens") or 0
+            ctx = inp + cache_read
+            if d.get("model"):
+                model = d["model"]
+            if ctx:
+                req_n += 1
+                spans.append({"kind": "model", "turn": turn["id"], "n": req_n, "start": ts or None,
+                              "end": None, "ctx": ctx, "cached": cache_read, "out": out})
+            for tc in (d.get("tool_calls") or []):
+                if isinstance(tc, dict):
+                    name = str(tc.get("name") or "tool")
+                    pending_tools.append((ts or None, name, turn["id"]))
+        elif t == "GENERIC" and pending_tools:
+            ensure_turn(ts)
+            st_ms, name, tid = pending_tools.popleft()
+            spans.append({"kind": "tool", "turn": tid, "start": st_ms,
+                          "end": ts if ts and st_ms and ts >= st_ms else None,
+                          "tool": name, "cat": name, "label": name})
+    flush_pending()
+    title, project, _ = antigravity_meta(sid)
+    return {"id": sid or os.path.basename(path)[:-6], "title": title, "project": project,
+            "model": model, "turns": turns, "spans": spans}
+
+
+def simple_trace(agent, path):
+    data = pi_trace_data(path) if agent == "pi" else antigravity_trace_data(path)
+    spans, cats, cat_ix = [], [], {}
+
+    def cat(name):
+        if name not in cat_ix:
+            cat_ix[name] = len(cats)
+            cats.append(name)
+        return cat_ix[name]
+
+    def add(parent, kind, start, end, category, name, ctx=0, out=0):
+        spans.append([len(spans), parent, 0, KINDS.index(kind), start, max(end, start + 1),
+                      cat(category), name[:160], 0, 0, ctx, out])
+        return len(spans) - 1
+
+    stamps = [t["start"] for t in data["turns"] if t["start"]] + [t["end"] for t in data["turns"] if t["end"]]
+    stamps += [sp["start"] for sp in data["spans"] if sp["start"]] + [sp["end"] for sp in data["spans"] if sp["end"]]
+    if not stamps:
+        return {"agents": [], "cats": [], "kinds": KINDS, "spans": []}
+    root = add(-1, "run", min(stamps), max(stamps), "run", data["title"] or data["project"] or data["model"] or "run")
+    tids = {}
+    for t in data["turns"]:
+        st = t["start"] or min(stamps)
+        en = t["end"] or st
+        tids[t["id"]] = add(root, "turn", st, en, "agent turn", f"{agent} turn {t['id']}")
+    for sp in data["spans"]:
+        if not sp["start"]:
+            continue
+        parent = tids.get(sp["turn"], root)
+        if sp["kind"] == "model":
+            add(parent, "model", sp["start"], sp["start"] + 1, "model request",
+                f"model request {sp['n']}", ctx=sp["ctx"], out=sp["out"])
+        else:
+            add(parent, "tool", sp["start"], sp["end"] or (sp["start"] + 1), sp["cat"], sp["label"])
+    return {"agents": [{"name": agent, "model": data["model"], "path": ""}], "cats": cats, "kinds": KINDS, "spans": spans}
 
 
 SUMMARIZERS = {"codex": codex_summary, "muse": muse_summary, "claude": claude_summary,
@@ -472,8 +698,8 @@ def timeline(path):
                 "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]),
                 "total": sum(p[1] for p in pts), "output": sum(p[3] for p in pts)}
     if agent == "antigravity":
-        pts, comps, title, cwd, model, sid = antigravity_parse(path)
-        return {"agents": [{"name": model or sid[:8] or "session", "model": model,
+        pts, comps, title, project, model, sid, _ = antigravity_parse(path)
+        return {"agents": [{"name": title or project or model or sid[:8] or "session", "model": model,
                             "points": [[p[0], p[1]] for p in pts], "spans": [], "compactions": comps}],
                 "cats": [], "categories": [], "top": [], "files": [],
                 "flags": simple_flags([("session", [p[1] for p in pts], len(comps))]),
@@ -599,11 +825,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not allowed(path):
                 return self.send(400, {"error": "unknown session path"})
             real = os.path.realpath(path)
-            if agent_of(real) != "codex":
+            agent = agent_of(real)
+            if agent not in ("codex", "pi", "antigravity"):
                 return self.send(200, {"agents": [], "cats": [], "kinds": KINDS, "spans": [],
-                                       "note": "Span traces are available for Codex runs."})
+                                       "note": "Span traces are available for Codex, Pi, and Antigravity runs."})
             try:
-                return self.send(200, codex_trace(codex_run(real)))
+                return self.send(200, codex_trace(codex_run(real)) if agent == "codex" else simple_trace(agent, real))
             except Exception as exc:
                 return self.send(500, {"error": str(exc)[:300]})
         if url.path == "/api/timeline":

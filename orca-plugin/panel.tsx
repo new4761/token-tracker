@@ -31,6 +31,7 @@ const sortOptions = [
   { value: 'output', label: 'Most output' },
 ]
 const agentNames = { codex: 'Codex', claude: 'Claude Code', muse: 'Muse', pi: 'Pi', antigravity: 'Antigravity' }
+const traceableAgents = new Set<Session['agent']>(['codex', 'pi', 'antigravity'])
 const days = atom<Days>(7)
 const sort = atom<Sort>('updated')
 const summary = atom<Reply<Summary> | null>(null)
@@ -96,7 +97,7 @@ async function openWebDashboard() {
 }
 
 async function openDetail(session: Session) {
-  if (session.agent !== 'codex' || !session.sessionRef) return
+  if (!traceableAgents.has(session.agent) || !session.sessionRef) return
   detailRequest?.abort()
   set(traceTab, 'trace')
   set(spanOrder, 'tree')
@@ -201,7 +202,7 @@ function SessionList({ data }: { data: Summary }) {
           </Row>
           <List label="Recent sessions">
             {data.sessions.map(session => {
-              const canTrace = session.agent === 'codex' && Boolean(session.sessionRef)
+              const canTrace = traceableAgents.has(session.agent) && Boolean(session.sessionRef)
               const project = session.project === session.title ? '' : session.project
               const agent = agentNames[session.agent]
               const metadata = (session.agent === 'codex' ? [project, agent] : [agent, project])
@@ -571,7 +572,7 @@ function Detail({ view: { session, reply } }: { view: DetailView }) {
     <Box direction="column" padding="sm" gap="sm">
       <Row justify="between" align="center" wrap>
         <Button size="sm" variant="ghost" onPress={closeDetail}>Back to sessions</Button>
-        <Badge>Codex</Badge>
+        <Badge>{agentNames[session.agent]}</Badge>
       </Row>
       <Heading level={1}>{wrappedTitle(session.title)}</Heading>
       <Row gap="xs" align="center" wrap>
