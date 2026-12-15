@@ -90,12 +90,17 @@ def rollouts(days=None):
     return recent
 
 
-def parent_of(meta):
+def _spawn(meta):
     src = meta.get("source")
-    if isinstance(src, dict):
-        spawn = (src.get("subagent") or {}).get("thread_spawn") or {}
-        if spawn.get("parent_thread_id"):
-            return spawn["parent_thread_id"], spawn.get("agent_nickname") or spawn.get("agent_path")
+    sub = src.get("subagent") if isinstance(src, dict) else None
+    spawn = (sub.get("thread_spawn") if isinstance(sub, dict) else None) or {}
+    return spawn if isinstance(spawn, dict) else {}
+
+
+def parent_of(meta):
+    spawn = _spawn(meta)
+    if spawn.get("parent_thread_id"):
+        return spawn["parent_thread_id"], spawn.get("agent_nickname") or spawn.get("agent_path")
     return meta.get("parent_thread_id"), meta.get("agent_nickname")
 
 
@@ -339,9 +344,7 @@ def parse(path):
 
 def parent_path(meta):
     """A subagent's path such as /root/catalog (the lead addresses it by the last part)."""
-    src = meta.get("source")
-    spawn = ((src or {}).get("subagent") or {}).get("thread_spawn") or {} if isinstance(src, dict) else {}
-    return spawn.get("agent_path") or meta.get("agent_path") or ""
+    return _spawn(meta).get("agent_path") or meta.get("agent_path") or ""
 
 
 def to_us(stamp):

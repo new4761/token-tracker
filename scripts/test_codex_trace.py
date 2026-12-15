@@ -88,6 +88,20 @@ class CodexTraceTests(unittest.TestCase):
         self.assertIn("sub:Ada", out.getvalue())
         self.assertIn("attributed 100%", out.getvalue())
 
+    def test_string_subagent_source_does_not_break_tree(self):
+        review = self.root / "2026/11/21/rollout-review.jsonl"
+        write(review, [
+            {"type": "session_meta", "payload": {"id": "review-1", "cwd": "/w/repo",
+                                                   "source": {"subagent": "review"},
+                                                   "parent_thread_id": "lead-1"}},
+            tc(300, 5),
+        ])
+        self.assertEqual(trace.parent_of(trace.first_meta(str(review))), ("lead-1", None))
+        self.assertEqual(trace.parent_path(trace.first_meta(str(review))), "")
+        files = trace.tree_for(["lead-1"], 3650)
+        self.assertIn("rollout-review.jsonl", [os.path.basename(f) for f in files])
+        self.assertEqual(trace.parse(str(review))["parent"], "lead-1")
+
     def test_muse_usage_and_owners(self):
         log = self.root / "muse/2026/11/23/sess-1/session.jsonl"
         rec = lambda i, owner: {"payload": {"event": {"kind": "goal_usage_attribution", "record": {
